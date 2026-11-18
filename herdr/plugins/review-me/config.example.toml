@@ -1,0 +1,24 @@
+# review-me configuration.
+#
+# Copy to config.toml in the directory printed by:
+#
+#   herdr plugin config-dir bbotiroff.herdr-review-me
+#
+# Every setting is optional; the values below are the defaults. An unknown
+# setting or a bad value is reported in the pane, not ignored. Everything
+# listed here is read by the plugin, and nothing else is.
+
+# The scope the pane opens in: "uncommitted", "branch" or "last-turn".
+default_scope = "uncommitted"
+
+# What the branch scope compares with: a branch or any other revision.
+# Empty means detect it: the remote's default branch, else main, else master.
+base_branch = ""
+
+# How a diff is laid out: "unified", "split" (old and new side by side), or
+# "auto", which is split when the diff area is at least 120 columns wide.
+diff_view = "auto"
+
+# Text placed above your comments when they are sent to the agent, for example
+# "Fix each comment, then run the tests."
+review_prefix = ""

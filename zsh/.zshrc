@@ -61,6 +61,7 @@ alias ls='ls -G'
 alias ll='ls -la'
 alias la='ls -A'
 alias l='ls -CF'
+alias ghs='gh stack'
 
 # Colored grep output
 alias grep='grep --color=auto'
@@ -75,5 +76,8 @@ export LESS_TERMCAP_se=$'\e[0m'
 export LESS_TERMCAP_so=$'\e[01;33m'
 export LESS_TERMCAP_ue=$'\e[0m'
 export LESS_TERMCAP_us=$'\e[1;4;31m'
+export NVM_DIR="$HOME/.nvm"
+[ -s "/opt/homebrew/opt/nvm/nvm.sh" ] && \. "/opt/homebrew/opt/nvm/nvm.sh"  # This loads nvm
+[ -s "/opt/homebrew/opt/nvm/etc/bash_completion.d/nvm" ] && \. "/opt/homebrew/opt/nvm/etc/bash_completion.d/nvm"  # This loads nvm bash_completion
 
 # echo "bbotiroff-profile shell is loaded for $(whoami)"

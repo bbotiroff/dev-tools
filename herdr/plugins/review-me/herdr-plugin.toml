@@ -1,0 +1,48 @@
+id = "bbotiroff.herdr-review-me"
+name = "Review Me"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+description = "Review an agent's diff over the chat and send line comments back"
+platforms = ["macos", "linux"]
+
+# No [[build]] entry on purpose: nothing is downloaded or compiled by Herdr.
+# Build with `make build`, then `herdr plugin link` this directory.
+
+# Actions run detached with no terminal, so each one only asks Herdr to open,
+# focus or close the pane below.
+[[actions]]
+id = "toggle"
+title = "Review Me: toggle"
+description = "Open the review over the current tab, or close it if it is open"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["./bin/review-me", "toggle"]
+
+[[actions]]
+id = "open"
+title = "Review Me: open"
+description = "Open the review over the current tab, or focus it if it is open"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["./bin/review-me", "open"]
+
+[[actions]]
+id = "close"
+title = "Review Me: close"
+description = "Close the review pane in the current tab"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["./bin/review-me", "close"]
+
+# An overlay covers the whole tab while it is open; closing it puts the
+# layout back. It is still a pane of that tab.
+[[panes]]
+id = "review"
+title = "Review"
+placement = "overlay"
+command = ["./bin/review-me", "pane"]
+
+# The one command Herdr runs without being asked. It fires on every agent
+# status change; when an agent starts a turn inside a git repository, it
+# records how the working tree looked, so the "last turn" scope has something
+# to compare against. It writes only to the plugin's own data folder.
+[[events]]
+on = "pane.agent_status_changed"
+command = ["./bin/review-me", "on-agent-status"]
