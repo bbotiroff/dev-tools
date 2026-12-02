@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "focusable": true,
+  "palette": [
+    { "title": "Environment variables", "command": "tab.new", "args": { "mod": "env-editor", "name": "Env" }, "words": "env dotenv .env environment variables secrets config keys" }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "focusable": true,
+  "palette": [
+    { "title": "Review changes", "command": "pane.split", "args": { "direction": "right", "mod": "review-me" }, "words": "review-me diff comments stage commit code review" }
+  ]
+}

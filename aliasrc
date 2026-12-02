@@ -7,7 +7,42 @@ alias dcup="docker compose up"
 # kubernetes
 alias k="kubectl"
 
+# terraform
+alias tf="terraform"
+
 # function aliasas
 find_man() { # searches through man page for specific string/text, usage: find_man kill SIGTERM
     man $1 | grep -- $2
+}
+
+# claude
+alias clauded='claude --dangerously-skip-permissions' # every permission check off
+
+# brunoc [folder]: open the Bruno collection of this folder (default: here) in
+# a Bruno of its own, as `code .` opens a folder in VS Code: a second Bruno.app
+# whose workspace lists only that collection, so each checkout or worktree
+# shows its own. Your everyday Bruno is left alone; quitting the second one
+# deletes its data. With no collection, an OpenAPI file is offered.
+brunoc() {
+    local helper="$BBOTIROFF_DEV_TOOL_PATH/brunoc.py" found choice row
+    found=$(python3 -I "$helper" find "${1:-$PWD}") || return 1
+    local -a rows=("${(@f)found}")
+    if (( ${#rows} == 1 )); then
+        choice=${rows[1]}
+    elif (( $+commands[fzf] )); then
+        choice=$(print -rl -- "${rows[@]}" | fzf --delimiter=$'\t' --with-nth=1,2,4 --prompt='Bruno> ' --height=40% --reverse) || return 1
+    else
+        local -a labels
+        for row in "${rows[@]}"; do
+            local -a f=("${(@ps:\t:)row}")
+            labels+=("${f[1]}  ${f[2]}  ${f[4]}")
+        done
+        local PS3='Open which? '
+        select row in "${labels[@]}"; do
+            [[ -n $row ]] && { choice=${rows[$REPLY]}; break; }
+        done
+        [[ -n $choice ]] || return 1
+    fi
+    local -a parts=("${(@ps:\t:)choice}")
+    python3 -I "$helper" open "${parts[1]}" "${parts[3]}"
 }

@@ -17,7 +17,8 @@ program, and only after `C` and `y`: the agent program you picked to write the c
 your repository. The plugin itself cannot open a network connection; that program sends the staged
 diff to its provider. The plugin talks to Herdr over Herdr's local socket, with a fixed list of nine
 requests. One affects anything outside the plugin: it pastes your comments into an agent's input
-after `s` and `y`.
+after `s` and `y`. The Herdr desktop app's review mod uses this same binary as its engine
+(`review-me engine`), under the same rules; see "The desktop app's mod".
 
 ## How far the tests go
 
@@ -49,6 +50,8 @@ Known limits are collected under "Limits you should know" near the end.
   on every agent status change, in every workspace, for as long as the plugin is linked and enabled.
   Most runs only note the new status and exit. When an agent starts a turn inside a git repository, it
   records the working tree (see "Files it writes").
+- The **engine** (`engine <request> …`) runs when the desktop app's review mod asks, once per request,
+  and exits when it has answered; see "The desktop app's mod".
 
 The manifest declares no build step, startup hook or link handler, exactly one event hook, and every
 command in it is `./bin/review-me <subcommand>` with no shell. Enforced by `TestSecurity_ManifestShape`.
@@ -136,7 +139,8 @@ git update-index -z --index-info                # unstage: each entry set back t
   are folders are refused (`TestTree_Refusal_NamesThatAreNotPathsInTheRepositoryAreRefused`,
   `TestTree_Refusal_ANameThatIsAFolderIsNeverStagedAsItsContents`).
 - A handle on a repository has to be given permission to stage, and only the pane gives it, to its
-  own. The turn hook's handle refuses, whatever asks it
+  own, and the engine, to the handle of a `stage` or `unstage` request (see "The desktop app's mod").
+  The turn hook's handle refuses, whatever asks it
   (`TestRepo_AllowStaging_ARepoThatWasNotGivenPermissionCannotStage`).
 
 **git runs no program of its own.** A repository's files and configuration can name programs for git
@@ -318,7 +322,8 @@ git commit --cleanup=whitespace -F -        # the message on standard input
 - It commits exactly what is staged: no paths, no `-a`, no `--amend`. Every other form of `commit`,
   and every other command, is refused in this mode before git is started, and this command is
   refused in every other mode (`TestAllowed_OnlyTheOneCommitCommandRunsInTheCommittingMode`).
-- Only a handle given permission commits, and only the pane gives it, to its own. Permission to stage
+- Only a handle given permission commits, and only the pane gives it, to its own, and the engine, to
+  the handle of a `commit` request. Permission to stage
   is not permission to commit (`TestRepo_AllowCommitting_ARepoThatWasNotGivenPermissionCannotCommit`).
 - It records exactly the index and leaves unstaged changes alone (`TestRepo_CommitStaged_RecordsExactlyWhatIsStaged`).
   The message is kept as written, `#` lines included, with control characters other than the line
@@ -521,6 +526,13 @@ box and dropped when the commit is done. Nothing is stored or sent anywhere.
   `TestRepo_UntrackedPatch_AnOversizedNewFileIsRefused`, `TestRepo_UntrackedPatch_ANewFileSwappedForASymlinkIsNeverFollowed`.
 - The size and type of untracked files, and whether each can be opened, when a snapshot decides which
   to include.
+- gh-stack's stack file, `.git/gh-stack` (in a linked worktree, the main checkout's), directly, when
+  the branch scope has no base: it names the branch below yours in a stack. Read only, up to 4 MiB,
+  opened without following a symlink and only if it is an ordinary file; anything it cannot read or
+  parse is ignored and the base is found as before. Each branch name in it is first checked with
+  `git rev-parse --verify refs/heads/<name>` (the trunk also as `refs/remotes/origin/<name>`); the one
+  chosen is then given to git as the branch scope's base, exactly as a base picked with `B` is. `TestRepo_DefaultBase_IsTheBranchBelowInAGhStackStack`,
+  `TestRepo_DefaultBase_GoesOnAsBeforeWhenTheStackSaysNothing`.
 - `config.toml` in the plugin's config folder.
 - Its own data (below).
 - Its own binary's metadata, and the metadata of a file Herdr reports a pane is running, but only when
@@ -554,6 +566,8 @@ its usual modes, inside those private directories.
 | `repos/<key>/objects/` | git objects for files that were modified or new at a snapshot; **these contain your file contents** |
 | `repos/<key>/comments.json` | Your comments, with the lines they quote; **these contain lines of your files** |
 | `repos/<key>/lock` | Present only while a snapshot is running |
+| `gui/request-<token>.json` | The desktop app's mod only: the request a commit message program is about to be given, between the question and `y`; removed when it is read, or by `discard` when the answer is not `y`. **It contains the staged diff** |
+| `gui/commit-<token>.log` | The desktop app's mod only: what git and your hooks print while a commit runs, for its box; removed when the commit ends |
 
 `<key>` is the first 16 hex characters of the SHA-256 of the checkout's path. `objects/` is replaced at
 each turn start, so it holds one turn's worth; the new one is built beside the old and takes its place
@@ -640,6 +654,60 @@ package that can run `tmux`. The binary is pure Go: the Makefile builds with `CG
 `TestSecurity_SourceHasNoInvisibleCharacters` fails if any file of the plugin contains a control character or a
 character that draws nothing, by the same definition the pane uses for the code it shows, so that what
 you read in a review is what is there.
+
+## The desktop app's mod
+
+The Herdr desktop app (Herdr.app) runs its terminals in herdr-core, not in the Herdr server this
+plugin talks to, and its panels are JavaScript mods. The review mod for it lives in this repository at
+`herdr/gui/mods/review-me`. It draws the screen and handles the keys and the mouse; for everything that
+touches the repository it runs this binary once per request:
+
+```
+review-me engine <request> <folder to review> <config folder> <json>
+```
+
+- **The requests** are exactly `engine.Requests`: `open`, `changes`, `diff`, `branches`, `log`,
+  `last-turn`, `start-turn`, the comment requests, `payload`, `stage`, `unstage`, `programs`, `choose`,
+  `prepare`, `suggest`, `discard`, `hooks`, `staged-print` and `commit`. Anything else is answered with an error
+  before a repository is opened (`TestRunEngine_ProblemsAreAnswersNotCrashes`).
+- **Each request is answered from the code the pane uses**: `internal/git`, `internal/diff`,
+  `internal/highlight`, `internal/review` and `internal/harness`, with every rule above. The engine adds
+  no git command, no program and no network access.
+- **Permission per request.** main.go gives the handle permission to stage only for `stage` and
+  `unstage`, and to commit only for `commit` (`TestStagingRequest_OnlyStageAndUnstage`,
+  `TestCommittingRequest_OnlyCommit`, `TestHandle_StageAndUnstageNeedAHandleAllowedToStage`,
+  `TestHandle_CommitNeedsAHandleAllowedToCommitAndTheConfirmedPrint`).
+  `TestSecurity_StagingIsReachedOnlyFromTheSpaceKeyOfThePane` lists `internal/engine/engine.go` as the
+  one other place that may name the staging, committing and suggesting functions.
+- **A commit is held to what was confirmed**, as in the pane: the request carries the staged print the
+  question was asked about (`TestHandle_CommitIsHeldToWhatWasConfirmed`).
+- **The program that writes a commit message is given exactly the request `prepare` made**, which the
+  mod's question described; `suggest` reads it back and removes it, and runs only `claude` or `codex`
+  (`TestHandle_TheProgramIsGivenExactlyThePreparedRequest`, `TestHandle_SuggestRunsOnlyAProgramThePluginRuns`).
+  Tokens are 8 to 40 lowercase letters and digits, so a request cannot name a file outside `gui/`
+  (`TestHandle_TokensCannotNameAFileOutsideTheGuiFolder`).
+- **What these tests cannot see** is the mod itself. That staging happens only on `Space` (or a click on
+  the `+`/`−` beside a file), a commit only after `C`, the message box and `y`, and a paste only after
+  `s` and `y`, is the mod's JavaScript. **No test checks it**: `herdr/gui/test/review-me/` tests the
+  mod's pure logic (`core.js`: the tree, the diff's rows, comments, the send decision), not its key
+  handling, which was checked by hand in a scratch app. Read `main.js` to check it yourself. Its README
+  lists what it runs besides this binary (`ps`, while a commit runs).
+- **The mod's test channel.** For testing, the mod accepts key presses, text for its editors, and mouse
+  drags and presses in the diff as app commands (`herdr-app do review-me.key:<key>`, `.text:`,
+  `.submit`, `.drag:`, `.press:`, `.draft:`), but only while a file named `gui-test-commands` exists in
+  this plugin's config folder. With that file there, any program running as you can press the mod's
+  keys, write and save comments, stage, commit with your hooks and paste into an agent. The installer
+  never creates it; do not create it outside a scratch setup.
+- The mod passes the same config folder as Herdr gives this plugin, so the two share settings,
+  comments, the picked program and the last turn of each checkout.
+- **Which repository a key acts on.** Opened as a pane ("Review changes"), the mod reviews the folder
+  of the pane it was opened from, for as long as it is open, and sends to the agents of that tab. In
+  the side panel of the `dev-tools` layout (`herdr/gui/layouts/dev-tools.json`, Review button), one copy
+  lives as long as the layout and follows the terminal that has the focus: its repository, and the
+  agents of its tab. It moves to another repository only while it asks the engine nothing and no
+  question or editor is open, and then starts over (scope, list, diff, comments), so a key press
+  always acts on the repository whose name the header shows. Both are the mod's JavaScript
+  (`openRepo` and `follow` in `main.js`), checked by hand in a scratch app, not by a test.
 
 ## Limits you should know
 

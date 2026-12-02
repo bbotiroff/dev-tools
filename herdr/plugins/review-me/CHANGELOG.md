@@ -4,6 +4,35 @@ All notable changes to review-me. Versions follow the `version` in `herdr-plugin
 
 ## 0.1.0 — unreleased
 
+### In a gh-stack stack, the branch scope compares with the branch below
+
+The branch scope compared every branch with the remote's default branch, so a branch high in a
+[gh-stack](https://github.com/github/gh-stack) stack showed the commits of every branch under it too.
+With no base chosen and no `base_branch` set, the base is now the branch below in its stack, read from
+gh-stack's file `.git/gh-stack`: the nearest one that still exists and whose pull request is not
+merged, else the stack's trunk (`origin/<trunk>` when there is one), as `gh stack` sets the pull
+request's base. A branch in no stack, or
+a file that cannot be read, gets the base as before. The file is only read, never through a symlink;
+SECURITY.md lists it under "Files it reads".
+
+### The engine of the desktop app's review mod
+
+The Herdr desktop app runs its terminals in herdr-core and its panels as JavaScript mods, so this
+plugin's pane cannot run there as it is. `review-me engine <request> <folder> <config folder> <json>`
+answers the mod (`herdr/gui/mods/review-me`), one request per run, in one line of JSON: the changes of
+a scope, a file's diff with its syntax colours and changed words, branches, the log, the last turn and
+starting one, comments, staging, the commit message program, the hooks a commit runs, and the commit.
+
+- Each answer comes from the code the pane uses (`internal/git`, `diff`, `highlight`, `review`,
+  `harness`); `internal/engine` adds no git command, program or network access.
+- main.go allows the handle to stage only for `stage` and `unstage`, and to commit only for `commit`.
+  `TestSecurity_StagingIsReachedOnlyFromTheSpaceKeyOfThePane` now lists `internal/engine/engine.go` as
+  the one other place that may name the staging, committing and suggesting functions.
+- A commit message request is prepared, described in the mod's question, and given to the program as
+  prepared (`prepare`, then `suggest` or `discard`). What a commit prints goes to a file the mod reads
+  while it runs, removed when it ends.
+- SECURITY.md has a section on it: "The desktop app's mod".
+
 ### What your hooks are running, while a commit runs
 
 A commit from the pane ran your hooks with only "Committing…" in the footer, and showed what they

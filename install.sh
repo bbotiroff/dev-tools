@@ -121,10 +121,18 @@ setupClaudeCode() {
   echo "✓ Claude Code setup complete!"
 }
 
+setupHerdrApp() {
+  # The Herdr desktop app's mods: review-me, api-client, db-client.
+  if [ -f "$bbotiroffProfileFullPath/herdr/gui/install.sh" ]; then
+    bash "$bbotiroffProfileFullPath/herdr/gui/install.sh" || echo "⚠ Herdr app mods were not installed"
+  fi
+}
+
 installBrew
 setBBotiroffBashProfile
 setBBotiroffZshProfile
 setupClaudeCode
+setupHerdrApp
 
 # TODO: script to install vscode, nodejs
 export PATH="$PATH:/Applications/Rider.app/Contents/MacOS"

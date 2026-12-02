@@ -293,9 +293,13 @@ func SplitNUL(out []byte) []string {
 	return items
 }
 
-// DefaultBase is the branch to compare with when none was chosen: the
-// remote's default branch, else main, else master.
+// DefaultBase is the branch to compare with when none was chosen: in a
+// gh-stack stack the branch below (stackParent), else the remote's default
+// branch, else main, else master.
 func (r *Repo) DefaultBase(ctx context.Context) (string, error) {
+	if parent, ok := r.stackParent(ctx); ok {
+		return parent, nil
+	}
 	if out, err := r.Run(ctx, ReadOnly, nil, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil {
 		// origin/HEAD can outlive the branch it names.
 		if name := strings.TrimSpace(string(out)); name != "" {

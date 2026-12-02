@@ -8,14 +8,17 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/BurntSushi/toml"
 
 	"github.com/bbotiroff/dev-tools/herdr/plugins/review-me/internal/app"
 	"github.com/bbotiroff/dev-tools/herdr/plugins/review-me/internal/config"
+	"github.com/bbotiroff/dev-tools/herdr/plugins/review-me/internal/engine"
 	"github.com/bbotiroff/dev-tools/herdr/plugins/review-me/internal/git"
 	"github.com/bbotiroff/dev-tools/herdr/plugins/review-me/internal/herdr"
 	"github.com/bbotiroff/dev-tools/herdr/plugins/review-me/internal/review"
@@ -62,11 +65,13 @@ func run(args []string) error {
 		return runAction(command)
 	case "on-agent-status":
 		return runTurnHook()
+	case "engine":
+		return runEngine(args[1:], os.Stdout)
 	case "version":
 		fmt.Println(manifestInfo().Version)
 		return nil
 	default:
-		return errors.New("usage: review-me pane|toggle|open|close|on-agent-status|version (run by Herdr; see README.md)")
+		return errors.New("usage: review-me pane|toggle|open|close|on-agent-status|engine|version (run by Herdr or the desktop app's mod; see README.md)")
 	}
 }
 
@@ -120,6 +125,42 @@ func dataRoot(configDir string) string {
 		return ""
 	}
 	return filepath.Join(configDir, "data")
+}
+
+// runEngine answers one request of the review mod of the Herdr desktop app:
+// review-me engine <request> <folder to review> <config folder> <json>. The
+// answer is one line of JSON on stdout, the result or the error; the exit
+// status is 0 whenever that line was written. The handle is allowed to stage
+// only for stage and unstage, and to commit only for commit: the mod sends
+// those after the person's key press, as the pane does.
+func runEngine(args []string, stdout io.Writer) error {
+	if len(args) != 4 {
+		return errors.New("usage: review-me engine <request> <folder to review> <config folder> <json>")
+	}
+	request, dir, configDir, params := args[0], args[1], args[2], args[3]
+	if !slices.Contains(engine.Requests, request) {
+		return engine.Write(stdout, nil, engine.BadRequest{Reason: fmt.Sprintf("unknown request %q", request)})
+	}
+	if configDir != "" && !filepath.IsAbs(configDir) {
+		return engine.Write(stdout, nil, engine.BadRequest{Reason: "the config folder must be an absolute path"})
+	}
+	cfg, err := config.Load(configDir)
+	if err != nil {
+		return engine.Write(stdout, nil, err)
+	}
+	ctx := context.Background() // each git command has its own time limit
+	repo, err := git.Open(ctx, dir, dataRoot(configDir))
+	if err != nil {
+		return engine.Write(stdout, nil, err)
+	}
+	if engine.StagingRequest(request) {
+		repo.AllowStaging()
+	}
+	if engine.CommittingRequest(request) {
+		repo.AllowCommitting()
+	}
+	result, err := engine.Handle(ctx, request, []byte(params), engine.Deps{Repo: repo, Config: cfg, DataRoot: dataRoot(configDir)})
+	return engine.Write(stdout, result, err)
 }
 
 // runPane serves the manifest's [[panes]] entry.

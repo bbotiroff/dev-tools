@@ -266,6 +266,12 @@ func moduleSources(t *testing.T) []sourceFile {
 // reaches Stage and Unstage. The turn hook, which runs with nobody watching,
 // is not on it. The git package enforces the same when it runs; this test
 // notices a change that widens the path.
+//
+// The desktop app's review mod is the one other path. It has its own key
+// handling, in JavaScript, and asks the engine to stage, unstage or commit
+// with one request each; main.go allows the handle only for that request.
+// So the engine may name the staging, committing and suggesting functions,
+// and nothing else new may.
 func TestSecurity_StagingIsReachedOnlyFromTheSpaceKeyOfThePane(t *testing.T) {
 	// Where each name may be used, in code that is not a test.
 	want := map[string][]string{
@@ -275,8 +281,8 @@ func TestSecurity_StagingIsReachedOnlyFromTheSpaceKeyOfThePane(t *testing.T) {
 		"stageKey": {"internal/ui/model.go", "internal/ui/stage.go"},
 		// stageKey alone leads to apply, and apply alone to Stage and Unstage.
 		"apply":   {"internal/ui/stage.go"},
-		"Stage":   {"internal/git/stage.go", "internal/ui/source.go", "internal/ui/stage.go"},
-		"Unstage": {"internal/git/stage.go", "internal/ui/source.go", "internal/ui/stage.go"},
+		"Stage":   {"internal/engine/engine.go", "internal/git/stage.go", "internal/ui/source.go", "internal/ui/stage.go"},
+		"Unstage": {"internal/engine/engine.go", "internal/git/stage.go", "internal/ui/source.go", "internal/ui/stage.go"},
 		// In the git package, the mode that reaches the repository's own
 		// index and the two commands that run in it.
 		"Staging":        {"internal/git/run.go", "internal/git/stage.go"},
@@ -289,7 +295,7 @@ func TestSecurity_StagingIsReachedOnlyFromTheSpaceKeyOfThePane(t *testing.T) {
 		"AllowCommitting": {"internal/git/commit.go", "main.go"},
 		"commitKey":       {"internal/ui/commit.go", "internal/ui/model.go"},
 		"startCommit":     {"internal/ui/commit.go"},
-		"CommitStaged":    {"internal/git/commit.go", "internal/ui/commit.go", "internal/ui/source.go"},
+		"CommitStaged":    {"internal/engine/engine.go", "internal/git/commit.go", "internal/ui/commit.go", "internal/ui/source.go"},
 		// The git mode that commits, and the pane's note that a commit runs.
 		"Committing":    {"internal/git/commit.go", "internal/git/run.go"},
 		"committing":    {"internal/ui/commit.go", "internal/ui/model.go"},
@@ -303,9 +309,13 @@ func TestSecurity_StagingIsReachedOnlyFromTheSpaceKeyOfThePane(t *testing.T) {
 		// used by the suggester and the commit flow alone, and the program
 		// runs from one place, after C and y. The turn hook, which runs with
 		// nobody watching, can start none.
-		"harness":      {"internal/app/suggest.go", "internal/harness/harness.go", "internal/harness/run.go", "internal/ui/commit.go"},
-		"Suggest":      {"internal/app/suggest.go", "internal/ui/commit.go"},
-		"startSuggest": {"internal/ui/commit.go"},
+		"harness": {"internal/app/suggest.go", "internal/engine/engine.go", "internal/harness/harness.go", "internal/harness/run.go", "internal/ui/commit.go"},
+		"Suggest": {"internal/app/suggest.go", "internal/engine/engine.go", "internal/ui/commit.go"},
+		// The engine switches staging and committing on per request, for the
+		// requests that do them and no others.
+		"StagingRequest":    {"internal/engine/engine.go", "main.go"},
+		"CommittingRequest": {"internal/engine/engine.go", "main.go"},
+		"startSuggest":      {"internal/ui/commit.go"},
 	}
 	got := map[string][]string{}
 	for _, file := range moduleSources(t) {

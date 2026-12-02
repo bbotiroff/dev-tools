@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "focusable": true,
+  "palette": [
+    { "title": "Database client", "command": "tab.new", "args": { "mod": "db-client", "name": "DB" }, "words": "postgres postgresql mongo mongodb sql query database tableplus compass" }
+  ]
+}

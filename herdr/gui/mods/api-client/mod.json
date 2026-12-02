@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "focusable": true,
+  "palette": [
+    { "title": "API client", "command": "tab.new", "args": { "mod": "api-client", "name": "API" }, "words": "openapi swagger rest http request bruno postman curl" }
+  ]
+}

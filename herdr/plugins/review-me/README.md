@@ -167,9 +167,12 @@ there, and press Enter in the agent's pane yourself.
 
 Files git ignores are never listed.
 
-**Branch base.** The base is `base_branch` from the config if set, otherwise the remote's default
-branch (`origin/HEAD`), otherwise `main`, otherwise `master`. `B` picks another: type to filter the
-branch list, or type any revision such as `HEAD~3` and press Enter.
+**Branch base.** The base is `base_branch` from the config if set; otherwise, when the branch is in a
+[gh-stack](https://github.com/github/gh-stack) stack, the branch below it (the nearest one that still
+exists and whose pull request is not merged, else the stack's trunk, as `origin/<trunk>` when there
+is one), as `gh stack` makes the pull request's base; otherwise the remote's default branch (`origin/HEAD`), otherwise `main`, otherwise
+`master`. `B` picks another: type to filter the branch list, or type any revision such as `HEAD~3` and
+press Enter.
 
 **Commits.** `G` opens the last 200 commits. Enter shows one. For a range, press Tab on one end, move
 to the other end, and press Enter. `g` returns to the commits you picked.
@@ -385,6 +388,13 @@ reported in the pane rather than ignored.
   started a turn most recently.
 - `Esc` followed by another key within a twentieth of a second is read as `Alt` plus that key, which
   is how terminals encode it.
+
+## In the Herdr desktop app
+
+The Herdr desktop app (Herdr.app) has the same reviewer as a mod: `herdr/gui/mods/review-me`, installed
+by `herdr/gui/install.sh`. It runs this binary as its engine (`review-me engine …`, see SECURITY.md,
+"The desktop app's mod") and shares this plugin's settings, comments and last turn. See
+`herdr/gui/README.md` for how it differs.
 
 ## Troubleshooting
 

@@ -233,6 +233,14 @@ setup_claude_skills() {
     done
 }
 
+# Function to install the Herdr desktop app's mods (herdr/gui/mods)
+setup_herdr_app_mods() {
+    log_info "Setting up Herdr app mods..."
+    if [[ -f "$SCRIPT_DIR/herdr/gui/install.sh" ]]; then
+        bash "$SCRIPT_DIR/herdr/gui/install.sh" || log_warning "Herdr app mods were not installed"
+    fi
+}
+
 # Function to validate installation
 validate_installation() {
     log_info "Validating installation..."
@@ -328,6 +336,10 @@ main() {
 
     # Step 5b: Setup Claude Code user-level skills
     setup_claude_skills
+    echo
+
+    # Step 5c: Install the Herdr desktop app's mods
+    setup_herdr_app_mods
     echo
 
     # Step 6: Validate installation

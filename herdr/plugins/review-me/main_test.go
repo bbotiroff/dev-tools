@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -259,5 +260,75 @@ func TestPaneModel_WatchesItsOwnPaneWhileACommitRuns(t *testing.T) {
 	byHand := paneModel(func(key string) string { return map[string]string{"REVIEW_ME_REPO_DIR": repo}[key] })
 	if byHand.Opts.Programs != nil {
 		t.Errorf("started by hand, Programs = %#v; want nothing to ask", byHand.Opts.Programs)
+	}
+}
+
+// engineAnswer runs one engine request and decodes the line it prints.
+func engineAnswer(t *testing.T, args ...string) map[string]any {
+	t.Helper()
+	var out strings.Builder
+	if err := runEngine(args, &out); err != nil {
+		t.Fatalf("runEngine(%q): %v", args, err)
+	}
+	if strings.Count(out.String(), "\n") != 1 {
+		t.Fatalf("the answer is not one line: %q", out.String())
+	}
+	var answer map[string]any
+	if err := json.Unmarshal([]byte(out.String()), &answer); err != nil {
+		t.Fatal(err)
+	}
+	return answer
+}
+
+func TestRunEngine_AnswersARequestWithOneLineOfJSON(t *testing.T) {
+	repo := gitRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	answer := engineAnswer(t, "changes", repo, t.TempDir(), `{"scope":{"kind":"uncommitted"}}`)
+
+	changes := answer["result"].(map[string]any)["changes"].([]any)
+	if answer["ok"] != true || len(changes) != 1 || changes[0].(map[string]any)["path"] != "tracked.txt" {
+		t.Errorf("answer = %v", answer)
+	}
+}
+
+func TestRunEngine_StagesForAStageRequest(t *testing.T) {
+	repo := gitRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	answer := engineAnswer(t, "stage", repo, t.TempDir(), `{"paths":["tracked.txt"]}`)
+
+	cmd := exec.Command("git", "diff", "--cached", "--name-only")
+	cmd.Dir = repo
+	staged, _ := cmd.Output()
+	if answer["ok"] != true || strings.TrimSpace(string(staged)) != "tracked.txt" {
+		t.Errorf("answer = %v, staged = %q", answer, staged)
+	}
+}
+
+func TestRunEngine_ProblemsAreAnswersNotCrashes(t *testing.T) {
+	repo := gitRepo(t)
+	for _, call := range []struct {
+		args []string
+		kind string
+	}{
+		{[]string{"push", repo, t.TempDir(), "{}"}, "bad_request"},
+		{[]string{"changes", repo, "relative/config", "{}"}, "bad_request"},
+		{[]string{"changes", t.TempDir(), t.TempDir(), `{"scope":{"kind":"uncommitted"}}`}, "not_a_repo"},
+	} {
+		if answer := engineAnswer(t, call.args...); answer["ok"] != false || answer["kind"] != call.kind {
+			t.Errorf("%q: answer = %v, want kind %s", call.args, answer, call.kind)
+		}
+	}
+}
+
+func TestRunEngine_NeedsExactlyFourArguments(t *testing.T) {
+	var out strings.Builder
+	if err := runEngine([]string{"changes"}, &out); err == nil || out.Len() != 0 {
+		t.Errorf("err = %v, printed %q", err, out.String())
 	}
 }
