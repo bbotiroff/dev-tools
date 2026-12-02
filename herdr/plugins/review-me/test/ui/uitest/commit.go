@@ -7,6 +7,7 @@ import (
 
 	"github.com/bbotiroff/dev-tools/herdr/plugins/review-me/internal/git"
 	"github.com/bbotiroff/dev-tools/herdr/plugins/review-me/internal/harness"
+	"github.com/bbotiroff/dev-tools/herdr/plugins/review-me/internal/herdr"
 	"github.com/bbotiroff/dev-tools/herdr/plugins/review-me/internal/tty"
 	"github.com/bbotiroff/dev-tools/herdr/plugins/review-me/internal/ui"
 )
@@ -78,12 +79,27 @@ const Suggestion = "Add staging sections\n\nStaged files get their own section."
 // not, with claude installed and picked before, which suggests a message.
 func Committing(t *testing.T) (*ui.Model, *FakeSource, *FakeSuggester) {
 	t.Helper()
+	return committing(t, ui.Options{})
+}
+
+// CommittingWithAgent is Committing in a pane Herdr opened, with one agent,
+// Claude, in its tab.
+func CommittingWithAgent(t *testing.T) (*ui.Model, *FakeSource, *FakeSender) {
+	t.Helper()
+	sender := &FakeSender{TargetList: []herdr.Agent{Claude}}
+	m, src, _ := committing(t, ui.Options{Sender: sender})
+	return m, src, sender
+}
+
+func committing(t *testing.T, opts ui.Options) (*ui.Model, *FakeSource, *FakeSuggester) {
+	t.Helper()
 	src := StagingSource()
 	src.ChangeLists[git.Uncommitted][0].Staged = true // app/model.go
 	src.ChangeLists[git.Uncommitted][1].Staged = true // app/view.go
 	agent := &FakeSuggester{Installed: []harness.Program{ClaudeProgram, CodexProgram}, ChosenName: "claude",
 		Request: harness.Request{Text: "the request", Lines: 312}, Message: Suggestion}
-	m := Start(src, ui.Options{Suggester: agent})
+	opts.Suggester = agent
+	m := Start(src, opts)
 	m.Update(tty.Resize{Width: Wide, Height: 40})
 	return m, src, agent
 }

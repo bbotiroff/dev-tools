@@ -33,6 +33,9 @@ export class EngineError extends Error {
     this.kind = answer.kind ?? "";
     this.code = answer.code ?? 0;
     this.stderr = answer.stderr ?? "";
+    // For a commit git or your hooks refused: the text that hands what they
+    // printed to the agent, if you send it.
+    this.fix = answer.fix ?? "";
   }
 }
 

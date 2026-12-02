@@ -4,7 +4,7 @@
 // too. Everything that touches the repository goes through the plugin's own
 // binary (engine.js); this file draws and handles keys.
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle, TextareaState, Textarea } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle, ScrollHandle, TextareaState, Textarea } from "gpui-base";
 import { exec, focused, panes, agents, spaces, run, theme, settings, nextCommand, readTextFile, watchFolder, checking, window, props, layout } from "herdr";
 import * as core from "./core.js";
 import { makeUI } from "./ui.js";
@@ -47,7 +47,8 @@ const HELP = [
   ["n N", "Next and previous comment"],
   ["l", "List all comments"],
   ["s", "Send the unsent comments to the agent in this tab (pasted, not submitted)"],
-  ["C", "Commit what is staged; p in its question picks another program"],
+  ["C", "Commit what is staged; p in its question picks another program. After a refused commit, C reopens your message"],
+  ["s, in a refused commit's box", "Send what git and your hooks printed to the agent in this tab, to fix (pasted, not submitted)"],
   ["x", "Clear the comments already sent"],
   ["z", "Full width: fill the tab with the review, or put it back beside the agent"],
   ["?", "Show every key"],
@@ -80,6 +81,7 @@ export default class Review extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
     this.scroll = VirtualListScrollHandle.new();
+    this.noticeScroll = ScrollHandle.new(); // a notice's lines, which a refused commit opens at their end
     // "pane": opened beside the agent (pane.split), it reviews that pane's folder
     // for good. "panel": the side panel of the dev-tools layout (props
     // {home: "panel"}); one copy lives as long as the layout, so it follows the
@@ -746,61 +748,79 @@ export default class Review extends View {
   sendKey(cx) {
     const unsent = this.comments.filter((c) => !c.sent);
     if (!unsent.length) { this.flash = "No unsent comments."; return; }
+    const ids = unsent.map((c) => c.id);
+    this.offer({
+      title: "Send",
+      ask: (agent) => `Send ${plural(unsent.length, "comment")} to ${agentName(agent)} (${agent.status})? They are pasted into its input. Nothing is submitted: read them there and press Enter yourself.`,
+      pick: "Send to which agent?",
+      text: () => this.engine.ask("payload", { ids }),
+      done: async (agent, cx) => {
+        try { await this.engine.ask("comments-mark-sent", { ids }); } catch (e) { this.flash = `Sent, but not marked as sent: ${this.errorText(e)}`; }
+        this.flash = `Pasted ${plural(unsent.length, "comment")} into ${agentName(agent)}'s input. Press Enter there to send them; they are also on the clipboard.`;
+        await this.reloadComments(cx);
+      },
+    });
+  }
+
+  // The one way anything reaches an agent: the comments, or what the hooks
+  // printed when they refused a commit. d says what goes and what follows;
+  // nothing is pasted before a y. d.back, when set, runs whenever nothing was
+  // sent, to go back to where the send began.
+  offer(d) {
     const targets = core.sendTargets(agents(), this.myTab());
-    if (!targets.length) { this.flash = this.panel ? "No agent in this tab to send to. Click your agent's pane first." : "No agent in this tab to send to. Open the review from your agent's tab."; return; }
+    if (!targets.length) {
+      this.flash = this.panel ? "No agent in this tab to send to. Click your agent's pane first." : "No agent in this tab to send to. Open the review from your agent's tab.";
+      d.back?.();
+      return;
+    }
     const ask = (agent) => {
-      this.modal = { kind: "confirm", title: "Send", question: `Send ${plural(unsent.length, "comment")} to ${agentName(agent)} (${agent.status})? They are pasted into its input. Nothing is submitted: read them there and press Enter yourself.`, keys: "y sends · any other key cancels",
-        yes: (cx) => this.send(agent.address, unsent, false, cx) };
+      this.modal = { kind: "confirm", title: d.title, question: d.ask(agent), keys: "y sends · any other key cancels",
+        yes: (cx) => this.send(agent.address, d, false, cx), cancel: () => d.back?.() };
     };
     if (targets.length === 1) { ask(targets[0]); return; }
-    this.modal = { kind: "picker", title: "Send to which agent?", items: targets.map((a) => ({ label: `${agentName(a)} · ${a.status} · ${a.title}`, value: a })), filter: "", at: 0, choose: ([a], cx) => { ask(a); cx.notify(); } };
+    this.modal = { kind: "picker", title: d.pick, items: targets.map((a) => ({ label: `${agentName(a)} · ${a.status} · ${a.title}`, value: a })), filter: "", at: 0,
+      choose: ([a], cx) => { ask(a); cx.notify(); }, cancel: () => d.back?.() };
   }
 
   // While a send runs the panel's review stays on its repository: the focus
-  // moves to the agent's pane, and the comments are marked sent afterwards.
-  async send(address, unsent, evenIfUnknown, cx) {
+  // moves to the agent's pane, and what follows the paste runs afterwards.
+  async send(address, d, evenIfUnknown, cx) {
     this.sending++;
-    try { await this.sendOnce(address, unsent, evenIfUnknown, cx); } finally { this.sending--; }
+    try { await this.sendOnce(address, d, evenIfUnknown, cx); } finally { this.sending--; }
   }
 
-  async sendOnce(address, unsent, evenIfUnknown, cx) {
+  async sendOnce(address, d, evenIfUnknown, cx) {
     // The agent's state is read again at the moment of sending.
     const now = agents().find((a) => a.address === address);
-    if (!now || now.tab !== this.myTab()) { this.flash = "That agent is no longer in this tab; nothing was sent."; return; }
+    if (!now || now.tab !== this.myTab()) { this.flash = "That agent is no longer in this tab; nothing was sent."; d.back?.(); return; }
     switch (core.sendDecision(now.status)) {
       case "refuse":
-        this.modal = { kind: "notice", title: "Not sent", lines: ["The agent is at a permission prompt or a question. Pasted text could answer it, so nothing was sent.", "", "Answer it in the agent's pane, then press s again."] };
+        this.modal = { kind: "notice", title: "Not sent", lines: ["The agent is at a permission prompt or a question. Pasted text could answer it, so nothing was sent.", "", "Answer it in the agent's pane, then press s again."], onClose: () => d.back?.() };
         return;
       case "ask":
         if (!evenIfUnknown) {
-          this.modal = { kind: "confirm", title: "Send", question: `Herdr cannot tell what ${agentName(now)} is doing. Send anyway? If it is at a prompt, the paste could answer it.`, keys: "y sends · any other key cancels", yes: (cx) => this.send(address, unsent, true, cx) };
+          this.modal = { kind: "confirm", title: d.title, question: `Herdr cannot tell what ${agentName(now)} is doing. Send anyway? If it is at a prompt, the paste could answer it.`, keys: "y sends · any other key cancels",
+            yes: (cx) => this.send(address, d, true, cx), cancel: () => d.back?.() };
           return;
         }
     }
     let text;
-    try { text = await this.engine.ask("payload", { ids: unsent.map((c) => c.id) }); } catch (e) { this.flash = "Nothing was sent: " + this.errorText(e); cx.notify(); return; }
+    try { text = await d.text(); } catch (e) { this.flash = "Nothing was sent: " + this.errorText(e); d.back?.(); cx.notify(); return; }
     if (!text) return;
-    // You read the comments in the agent's input and press Enter there: a
+    // You read the text in the agent's input and press Enter there: a
     // full-width review shows the terminals again first.
     if (this.panel && this.isWide()) this.toggleWide();
     // The paste goes to whatever terminal has the keyboard, so the agent's
-    // must have it first: otherwise nothing is pasted or marked sent.
+    // must have it first: otherwise nothing is pasted.
     run("pane.focus", { terminal: address });
     for (let i = 0; i < 20 && focused()?.terminal !== address; i++) await cx.sleep(50);
-    if (focused()?.terminal !== address) { this.flash = `Nothing was sent: ${agentName(now)}'s pane did not take the focus.`; return; }
+    if (focused()?.terminal !== address) { this.flash = `Nothing was sent: ${agentName(now)}'s pane did not take the focus.`; d.back?.(); return; }
     // Pasted through the clipboard, which the app pastes as one bracketed
     // paste: it stays in the agent's input, unsubmitted. The clipboard holds
-    // the comments afterwards.
+    // the text afterwards.
     cx.write_to_clipboard(text);
     run("terminal.paste");
-    try { await this.engine.ask("comments-mark-sent", { ids: unsent.map((c) => c.id) }); } catch (e) { this.flash = `Sent, but not marked as sent: ${this.errorText(e)}`; }
-    this.flash = `Pasted ${plural(unsent.length, "comment")} into ${agentName(now)}'s input. Press Enter there to send them; they are also on the clipboard.`;
-    await this.reloadComments(cx);
-  }
-
-  clearSent(cx) {
-    if (!this.comments.some((c) => c.sent)) { this.flash = "No sent comments to clear."; return; }
-    cx.spawn(async (cx) => { try { await this.engine.ask("comments-clear-sent"); } catch (e) { this.flash = this.errorText(e); } await this.reloadComments(cx); });
+    await d.done(now, cx);
   }
 
   // ------------------------------------------------------------ committing
@@ -810,6 +830,10 @@ export default class Review extends View {
   async commitKey(cx) {
     if (this.scope.kind !== "uncommitted") { this.flash = "Committing works in the uncommitted scope. Press u to go there."; return; }
     if (!this.stagedCount()) { this.flash = "Nothing is staged. Stage files with Space first."; return; }
+    // The message of a commit that did not go through (your hooks refused
+    // it, say) is offered again as it was. Emptying the box and pressing Esc
+    // lets the next C ask for a new one.
+    if (this.lastMessage) { this.openCommitBox("your message from the last try · ⌘Enter when done, Esc cancels", cx); cx.notify(); return; }
     let found;
     try { found = await this.engine.ask("programs"); } catch (e) { this.openCommitBox(`Write the message: ${this.errorText(e)}`, cx); return; }
     if (!found.programs.length) { this.openCommitBox(`No ${found.known.join(" or ")} on your PATH: write the message.`, cx); return; }
@@ -922,9 +946,13 @@ export default class Review extends View {
       this.modal = null;
       await this.load(cx);
       if (error) {
-        let lines = [this.errorText(error)];
-        if (error instanceof EngineError && error.kind === "exit" && error.stderr.trim()) lines = [`git commit stopped (exit ${error.code}). What it printed:`, "", ...error.stderr.trimEnd().split("\n")];
-        this.modal = { kind: "notice", title: "Not committed", lines, note: "Your message is kept: press C." };
+        const box = { kind: "notice", title: "Not committed", lines: [this.errorText(error)], note: "Your message is kept: press C." };
+        if (error instanceof EngineError && error.kind === "exit" && error.stderr.trim()) {
+          box.lines = [`git commit stopped (exit ${error.code}). What it printed:`, "", ...error.stderr.trimEnd().split("\n")];
+          box.endFirst = true; // what a refusing hook said last explains it
+          if (error.fix) box.action = this.hookFix(box, error.fix, error.stderr, n);
+        }
+        this.modal = box;
       } else {
         this.lastMessage = "";
         const short = done.hash.slice(0, 7);
@@ -939,6 +967,25 @@ export default class Review extends View {
       }
       cx.notify();
     });
+  }
+
+  // The s key of the box that says your hooks refused a commit: it offers what
+  // they printed (as the engine wrote it up, in fix) to the agent in the tab,
+  // so that it can fix what they found. Pasted only after a y; nothing is
+  // submitted.
+  hookFix(box, fix, output, staged) {
+    const lines = output.replace(/^\n+|\n+$/g, "").split("\n").length;
+    let what = `what git and the hooks printed (${plural(lines, "line")})`;
+    if (staged === 1) what += " and the staged file's name";
+    else if (staged > 1) what += ` and the ${staged} staged file names`;
+    return { key: "s", label: "Send to the agent", run: () => this.offer({
+      title: "Send to the agent",
+      ask: (agent) => `Send ${what} to ${agentName(agent)} (${agent.status}), so that it can fix what they found? They are pasted into its input. Nothing is submitted: read them there and press Enter yourself.`,
+      pick: "Send what the hooks printed to which agent?",
+      text: async () => fix,
+      done: async (agent) => { this.flash = `Pasted into ${agentName(agent)}'s input; press Enter there. It is also on the clipboard. When the fix is in, stage it with Space and press C: your message is kept.`; },
+      back: () => { this.modal = box; },
+    }) };
   }
 
   // While the commit runs: what your hooks are running, and what they print.
@@ -1115,7 +1162,13 @@ export default class Review extends View {
   modalKey(name, cx) {
     const m = this.modal;
     switch (m.kind) {
-      case "help": case "notice": this.modal = null; return;
+      case "help": this.modal = null; return;
+      case "notice":
+        // Any key closes it, and is not acted on, unless it is the one key
+        // the box offers.
+        this.modal = null;
+        if (m.action && name === m.action.key) return m.action.run(cx);
+        return m.onClose?.(cx);
       case "watch": return; // keys wait until the commit is done
       case "editor":
         if (name === "escape") this.cancelEditor(m);
@@ -1140,7 +1193,7 @@ export default class Review extends View {
   pickerKey(m, name, cx) {
     const items = this.pickerItems(m);
     switch (name) {
-      case "escape": this.modal = null; return;
+      case "escape": this.modal = null; return m.cancel?.(cx);
       case "down": m.at = Math.min(items.length - 1, m.at + 1); return;
       case "up": m.at = Math.max(0, m.at - 1); return;
       case "backspace": m.filter = m.filter.slice(0, -1); m.at = 0; return;
@@ -1638,8 +1691,15 @@ export default class Review extends View {
           .child(keys("Any key closes this."));
         break;
       case "notice":
-        content = box.child(div().font_semibold().child(m.title)).child(v_flex().id("notice-lines").overflow_y_scroll().max_h(this.size.height - 200).font_family(settings().font_family ?? "JetBrains Mono").text_size(12)
-          .children(m.lines.map((l) => div().child(l || " ")))).when(Boolean(m.note), (e) => e.child(div().text_size(12).text_color(t.muted).child(m.note))).child(keys("Any key closes this."));
+        // A new notice opens at its start, or at its end when that is what
+        // explains it (a refused commit); after that it scrolls as you scroll it.
+        if (!m.placed) { m.placed = true; this.noticeScroll.scroll_to_item(m.endFirst ? Math.max(0, m.lines.length - 1) : 0); }
+        content = box.child(div().font_semibold().child(m.title)).child(v_flex().id("notice-lines").overflow_y_scroll().track_scroll(this.noticeScroll).max_h(this.size.height - 200).font_family(settings().font_family ?? "JetBrains Mono").text_size(12)
+          .children(m.lines.map((l) => div().child(l || " ")))).when(Boolean(m.note), (e) => e.child(div().text_size(12).text_color(t.muted).child(m.note)))
+          .when(Boolean(m.action), (e) => e.child(h_flex().gap(8).pt(4)
+            .child(this.modalButton("notice-action", m.action.key, `${m.action.label} (${m.action.key})`, t, (cx) => this.key(m.action.key, cx)))
+            .child(this.modalButton("notice-close", "escape", "Close (Esc)", t, (cx) => this.key("escape", cx)))))
+          .child(keys(m.action ? `${m.action.key} sends this to the agent · any other key closes this` : "Any key closes this."));
         break;
       case "confirm":
         content = box.child(div().font_semibold().child(m.title)).child(div().child(m.question))

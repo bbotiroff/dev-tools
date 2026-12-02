@@ -225,6 +225,12 @@ In the uncommitted scope, with something staged, `C` commits it.
    and arguments, such as `eslint --fix a.ts`) and for how long, those that have finished, and the last
    lines they printed. When it is done the pane says so, with how many programs ran and for how long,
    or shows what git or the hook printed when it refused; your message is then kept for the next `C`.
+6. **When your hooks refuse it**, the box shows the end of what they printed, where the verdict
+   usually is. `s` there sends all of it, with the names of the staged files, to the agent in the tab,
+   so that it can fix what they found: the same question as for comments, pasted into its input, nothing
+   submitted. The agent is asked not to stage or commit. When its fix is in, look at it, stage it with
+   `Space`, and press `C`: the box opens on your kept message, without asking for a new one (empty it
+   and press `Esc` if you want one).
 
 The program is given fixed instructions and the staged diff, nothing else from your repository: no
 unstaged change, no untracked file. A diff over 100 KB is cut, after git's summary of the staged files.
@@ -233,8 +239,8 @@ without your settings for it (hooks, MCP servers, plugins), and is stopped after
 has the exact commands.
 
 Every y/n question in the pane, what a running commit's hooks are doing, and the output of a hook that
-refuses a commit open as a box in the middle of the screen. Any key closes the hook's output box
-without acting on it.
+refuses a commit open as a box in the middle of the screen. Any key but `s` closes the hook's output
+box without acting on it.
 
 What is committed is exactly what is staged when you confirm. If anything staged changed while the
 message was being written, down to a file's content, the pane shows the list as it is now and opens

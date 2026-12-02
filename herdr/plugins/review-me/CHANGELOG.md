@@ -4,6 +4,24 @@ All notable changes to review-me. Versions follow the `version` in `herdr-plugin
 
 ## 0.1.0 — unreleased
 
+### Send what your hooks printed to the agent, then commit again
+
+When git or your hooks refuse a commit, the box that shows what they printed now offers `s`: it sends
+all of it, with the names of the staged files, to the agent in the tab, so that it can fix what they
+found. It goes the way comments go (same agents, same question, pasted and never submitted), through
+one shared route in `internal/ui/send.go`. The text asks the agent not to stage or commit; you review
+the fix, stage it, and press `C`, which now reopens a kept message directly instead of asking for a new
+one. The desktop app's mod does the same, with the text from the engine's answer (`fix`).
+
+- A long report kept only its first 64 KiB, where a hook's verdict rarely is. A commit's report now
+  keeps its first 16 KiB and its last 48 KiB, with a line saying how much was left out, and the box
+  shows its end. A successful commit that printed more than 64 KiB was reported as stopped after the
+  commit was made; it no longer is.
+- Escape sequences and rewritten lines are settled where the report is made (`tty.Printed`), so the
+  pane, the app and the agent all read plain text. The escape scanner the commit box used is now
+  `tty.Escapes`.
+- SECURITY.md: "What your hooks printed, when they refused a commit".
+
 ### In a gh-stack stack, the branch scope compares with the branch below
 
 The branch scope compared every branch with the remote's default branch, so a branch high in a

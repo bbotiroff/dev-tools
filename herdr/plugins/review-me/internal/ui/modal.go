@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/bbotiroff/dev-tools/herdr/plugins/review-me/internal/tty"
@@ -10,11 +11,24 @@ import (
 // box in the middle of the screen, over the list and the diff.
 
 // notice is a box of text that any key closes. The key that closes it is not
-// acted on, as with help.
+// acted on, as with help, unless the box offers it as its action.
 type notice struct {
 	title string
 	lines []string // shown line by line
 	note  string   // after the lines
+	// action, when set, is the one key the box offers besides closing it.
+	action *noticeAction
+	// endFirst keeps the end of lines that do not fit, rather than the
+	// start: what a refusing hook said last is what explains it.
+	endFirst bool
+}
+
+// noticeAction is a key a notice offers: it closes the box, then runs.
+type noticeAction struct {
+	key   string // as tty.Key.String names it
+	label string // for the line of keys: "s sends this to the agent"
+	more  string // for the line saying lines were cut: "s sends all of them"
+	run   func()
 }
 
 const (
@@ -37,18 +51,22 @@ type modalLine struct {
 	style tty.Style
 }
 
+// modalWrap lays text out in rows of a box's width, each paragraph after the
+// indent.
+func modalWrap(text string, width int, style tty.Style, indent string) []modalLine {
+	var out []modalLine
+	for _, paragraph := range strings.Split(text, "\n") {
+		for _, row := range tty.Wrap(paragraph, width-len(indent)) {
+			out = append(out, modalLine{indent + row, style})
+		}
+	}
+	return out
+}
+
 // modalContent is what the open question or notice shows: the title, the
 // body, and the lines at the end that must never be cut (what each key does).
 func (m *Model) modalContent(inner int) (title string, body, tail []modalLine, ok bool) {
-	wrap := func(text string, width int, style tty.Style, indent string) []modalLine {
-		var out []modalLine
-		for _, paragraph := range strings.Split(text, "\n") {
-			for _, row := range tty.Wrap(paragraph, width-len(indent)) {
-				out = append(out, modalLine{indent + row, style})
-			}
-		}
-		return out
-	}
+	wrap := modalWrap
 	blank := modalLine{}
 	switch {
 	case m.Confirm != nil:
@@ -94,7 +112,12 @@ func (m *Model) modalContent(inner int) (title string, body, tail []modalLine, o
 			tail = append(tail, blank)
 			tail = append(tail, wrap(m.popup.note, inner, titleStyle, "")...)
 		}
-		tail = append(tail, blank, modalLine{"any key closes this", modalKeys})
+		keys := "any key closes this"
+		if a := m.popup.action; a != nil {
+			keys = a.label + " · any other key closes this"
+		}
+		tail = append(tail, blank)
+		tail = append(tail, wrap(keys, inner, modalKeys, "")...)
 		return m.popup.title, body, tail, true
 	case m.watch != nil: // a commit is running
 		title, body, tail = m.watch.content(inner)
@@ -133,7 +156,33 @@ func (m *Model) modalBox(width, height int) []tty.Line {
 	room := height - 2 // the top and bottom borders
 	if len(body)+len(tail) > room {
 		keep := max(0, room-len(tail)-1)
-		body = append(body[:min(keep, len(body))], modalLine{"…", modalKeys})
+		if p := m.popup; p != nil && p.endFirst && m.Confirm == nil && keep < len(body) {
+			// The box keeps whole lines from the end, and counts the ones
+			// above as they were printed, not as rows: a line wider than the
+			// box takes several.
+			shown, rows := 0, 0
+			for i := len(p.lines) - 1; i >= 0; i-- {
+				n := len(modalWrap(p.lines[i], inner, tty.Style{}, ""))
+				if rows+n > keep {
+					break
+				}
+				shown, rows = shown+1, rows+n
+			}
+			if shown == 0 { // the last line alone is taller than the box: its end shows
+				shown, rows = 1, keep
+			}
+			hidden := len(p.lines) - shown
+			cut := fmt.Sprintf("… %d earlier lines", hidden)
+			if hidden == 1 {
+				cut = "… 1 earlier line"
+			}
+			if p.action != nil && p.action.more != "" {
+				cut += " · " + p.action.more
+			}
+			body = append([]modalLine{{tty.Truncate(cut, inner), modalKeys}}, body[len(body)-rows:]...)
+		} else {
+			body = append(body[:min(keep, len(body))], modalLine{"…", modalKeys})
+		}
 		if len(body)+len(tail) > room { // not even that fits: the end wins
 			body = nil
 			tail = tail[max(0, len(tail)-room):]

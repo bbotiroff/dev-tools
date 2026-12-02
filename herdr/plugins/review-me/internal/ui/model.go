@@ -182,7 +182,13 @@ func (m *Model) Update(ev tty.Event) (quit bool) {
 			// repository until it is done.
 			m.flash = "A commit is running; your hooks may take a while."
 		case m.popup != nil:
-			m.popup = nil // the key that closes it is not acted on
+			// The key that closes it is not acted on, unless it is the one key
+			// the box offers.
+			popup := m.popup
+			m.popup = nil
+			if popup.action != nil && name == popup.action.key {
+				popup.action.run()
+			}
 		case m.Editor != nil:
 			if current := m.Editor; current.Key(ev) && m.Editor == current {
 				m.Editor = nil
@@ -216,6 +222,9 @@ func (m *Model) Update(ev tty.Event) (quit bool) {
 		case m.Picker != nil:
 			if current := m.Picker; current.key(ev, m.bodyHeight()) && m.Picker == current {
 				m.Picker = nil
+				if current.cancelled && current.cancel != nil {
+					current.cancel()
+				}
 			}
 		case name == "q":
 			return true

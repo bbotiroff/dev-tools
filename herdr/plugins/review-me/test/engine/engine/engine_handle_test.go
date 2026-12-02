@@ -446,3 +446,40 @@ func TestHandle_DiscardRemovesThePreparedRequest(t *testing.T) {
 		t.Error("a discarded request was suggested")
 	}
 }
+
+// A commit your hooks refuse answers with what they printed, and with the
+// text the app pastes into the agent's input if you send it.
+func TestHandle_ARefusedCommitAnswersWithTheTextForTheAgent(t *testing.T) {
+	r, repo := gittest.Committable(t)
+	r.Write("a.txt", "changed\n")
+	gittest.Stage(t, repo, "a.txt")
+	print, _ := repo.StagedPrint(gittest.Ctx)
+	gittest.WriteScript(t, filepath.Join(r.Dir, ".git", "hooks", "pre-commit"), "#!/bin/sh\necho 'lint: a.txt:1 trailing space'\nexit 1\n")
+
+	_, err := engine.Handle(gittest.Ctx, "commit", encode(t, obj{"message": "x", "confirmed": print}), deps(t, repo))
+	out := answerOf(t, nil, err)
+
+	if out["kind"] != "exit" || out["stderr"] != "lint: a.txt:1 trailing space\n" {
+		t.Errorf("answer = %v", out)
+	}
+	fix, _ := out["fix"].(string)
+	for _, want := range []string{"git commit exited 1", "Staged files (1):\n- a.txt", "lint: a.txt:1 trailing space", "Don't stage or commit"} {
+		if !strings.Contains(fix, want) {
+			t.Errorf("fix does not hold %q:\n%s", want, fix)
+		}
+	}
+}
+
+func TestHandle_OnlyARefusedCommitCarriesTheTextForTheAgent(t *testing.T) {
+	r, repo := gittest.Committable(t)
+	r.Write("a.txt", "changed\n")
+	gittest.Stage(t, repo, "a.txt")
+	print, _ := repo.StagedPrint(gittest.Ctx)
+	r.Write("a.txt", "changed again\n")
+	gittest.Stage(t, repo, "a.txt")
+
+	_, err := engine.Handle(gittest.Ctx, "commit", encode(t, obj{"message": "x", "confirmed": print}), deps(t, repo))
+	if out := answerOf(t, nil, err); out["fix"] != nil {
+		t.Errorf("a commit refused before git ran carries fix: %v", out)
+	}
+}

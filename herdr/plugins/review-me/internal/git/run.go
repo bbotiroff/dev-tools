@@ -102,6 +102,10 @@ const (
 	defaultTimeout = 15 * time.Second
 	maxStdout      = 64 << 20
 	maxStderr      = 64 << 10
+	// What a commit prints is kept from its start and its end, where a
+	// hook's verdict usually is; the middle of a long report is left out.
+	commitHead = 16 << 10
+	commitTail = 48 << 10
 	// The oldest git with everything relied on here; GIT_NO_LAZY_FETCH is the
 	// newest of it.
 	minMajor, minMinor = 2, 45
@@ -456,6 +460,53 @@ func (c *capped) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// headTail keeps the start and the end of what a command prints, and counts
+// what was left out between them.
+type headTail struct {
+	head, tail       []byte
+	headMax, tailMax int
+	dropped          int
+}
+
+func (h *headTail) Write(p []byte) (int, error) {
+	n := len(p)
+	if room := h.headMax - len(h.head); room > 0 {
+		k := min(room, len(p))
+		h.head, p = append(h.head, p[:k]...), p[k:]
+	}
+	if len(p) > 0 {
+		h.tail = append(h.tail, p...)
+		if over := len(h.tail) - h.tailMax; over > 0 {
+			h.dropped += over
+			h.tail = append(h.tail[:0:0], h.tail[over:]...)
+		}
+	}
+	return n, nil
+}
+
+// String is what was kept. Where something was left out, the start ends and
+// the end begins on a whole line, with a line between them that says how much
+// is missing.
+func (h *headTail) String() string {
+	if h.dropped == 0 {
+		return string(h.head) + string(h.tail)
+	}
+	head, tail, dropped := h.head, h.tail, h.dropped
+	if i := bytes.LastIndexByte(head, '\n'); i >= 0 {
+		dropped += len(head) - i - 1
+		head = head[:i+1]
+	}
+	if i := bytes.IndexByte(tail, '\n'); i >= 0 {
+		dropped += i + 1
+		tail = tail[i+1:]
+	}
+	size := fmt.Sprintf("%d bytes", dropped)
+	if dropped >= 1<<10 {
+		size = fmt.Sprintf("%d KB", (dropped+1<<9)>>10)
+	}
+	return string(head) + "… " + size + " left out …\n" + string(tail)
+}
+
 // allowed reports whether a git command may be run at all, given which index
 // it would work on.
 func allowed(args []string, m Mode) bool {
@@ -510,16 +561,17 @@ func execGit(ctx context.Context, bin, dir string, config, env []string, stdin [
 	stdout := &capped{limit: maxStdout}
 	stderr := &capped{limit: maxStderr}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
+	printed := func() string { return stderr.buf.String() }
 	if m == Committing {
 		// Hooks print to either. What a refusing hook said is what the
 		// reviewer needs to see, so both go into the one report.
-		stderr = &capped{limit: maxStderr}
-		stdout = stderr
-		var both io.Writer = stderr
+		report := &headTail{headMax: commitHead, tailMax: commitTail}
+		printed = report.String
+		var both io.Writer = report
 		if out != nil {
 			// And to the pane, while they run. One writer for both, so
 			// that exec calls it from one goroutine at a time.
-			both = io.MultiWriter(stderr, out)
+			both = io.MultiWriter(report, out)
 		}
 		cmd.Stdout, cmd.Stderr = both, both
 	}
@@ -530,7 +582,7 @@ func execGit(ctx context.Context, bin, dir string, config, env []string, stdin [
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		return nil, &ExitError{Args: args, Code: exit.ExitCode(), Stderr: stderr.buf.String()}
+		return nil, &ExitError{Args: args, Code: exit.ExitCode(), Stderr: printed()}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("git %s: %w", args[0], err)

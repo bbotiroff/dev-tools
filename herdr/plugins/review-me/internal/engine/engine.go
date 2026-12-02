@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -73,6 +74,9 @@ type Answer struct {
 	Kind   string `json:"kind,omitempty"`
 	Code   int    `json:"code,omitempty"`   // kind exit: git's exit status
 	Stderr string `json:"stderr,omitempty"` // kind exit: what git, or a hook, printed
+	// Fix, for a commit git or your hooks refused, is what the mod pastes
+	// into the agent's input if the person sends it: review.HookPayload.
+	Fix string `json:"fix,omitempty"`
 }
 
 // Write prints the answer for a result or an error as one line of JSON.
@@ -84,6 +88,10 @@ func Write(w io.Writer, result any, err error) error {
 		var exit *git.ExitError
 		if errors.As(err, &exit) {
 			answer.Code, answer.Stderr = exit.Code, exit.Stderr
+		}
+		var refused refusedCommit
+		if errors.As(err, &refused) {
+			answer.Fix = refused.fix
 		}
 	}
 	encoded, err := json.Marshal(answer)
@@ -752,8 +760,34 @@ func commit(ctx context.Context, d Deps, p Params) (any, error) {
 		out = file
 	}
 	done, err := d.Repo.CommitStaged(ctx, p.Message, p.Confirmed, out)
+	var exit *git.ExitError
+	if errors.As(err, &exit) && strings.TrimSpace(exit.Stderr) != "" {
+		// A refused commit leaves the index as it was: what is staged now is
+		// what the commit was asked to record.
+		var staged []string
+		if changes, listErr := d.Repo.Changes(ctx, git.Scope{Kind: git.Uncommitted}); listErr == nil {
+			seen := map[string]bool{}
+			for _, change := range changes {
+				if change.Staged && !seen[change.Path] {
+					seen[change.Path] = true
+					staged = append(staged, change.Path)
+				}
+			}
+		}
+		return nil, refusedCommit{err: err, fix: review.HookPayload(exit.Code, exit.Stderr, staged)}
+	}
 	if err != nil {
 		return nil, err
 	}
 	return CommittedJSON(done), nil
 }
+
+// refusedCommit is a commit git or your hooks refused, with the text that
+// would hand what they printed to an agent.
+type refusedCommit struct {
+	err error
+	fix string
+}
+
+func (e refusedCommit) Error() string { return e.err.Error() }
+func (e refusedCommit) Unwrap() error { return e.err }

@@ -16,8 +16,8 @@ program, and only after `C` and `y`: the agent program you picked to write the c
 (`claude` or `codex`), with no tools, in an empty folder, given the staged diff and nothing else from
 your repository. The plugin itself cannot open a network connection; that program sends the staged
 diff to its provider. The plugin talks to Herdr over Herdr's local socket, with a fixed list of nine
-requests. One affects anything outside the plugin: it pastes your comments into an agent's input
-after `s` and `y`. The Herdr desktop app's review mod uses this same binary as its engine
+requests. One affects anything outside the plugin: it pastes your comments, or what git and your
+hooks printed when they refused a commit, into an agent's input after `s` and `y`. The Herdr desktop app's review mod uses this same binary as its engine
 (`review-me engine`), under the same rules; see "The desktop app's mod".
 
 ## How far the tests go
@@ -398,15 +398,22 @@ is not asked again and the commit goes on (`TestModel_StartCommit_WhenHerdrRefus
 Nothing the box shows is stored or sent; it is dropped when the commit is done. A refused commit
 shows, line by line, what git or the hook printed, and keeps your message
 (`TestModel_Finish_AFailedCommitSaysWhyAndKeepsTheMessage`, `TestModel_Finish_AHookThatStartsWithABlankLineIsShownWhole`).
+That report has its escape sequences taken out, and a line rewritten after a carriage return keeps its
+last text, before anyone reads it (`TestRepo_CommitStaged_ARefusalIsReadWithoutColoursOrRewrittenLines`).
+A long report keeps its first 16 KiB and its last 48 KiB, where a hook's verdict usually is, with a line
+saying how much was left out between them (`TestRepo_CommitStaged_ALongRefusalKeepsTheStartAndTheEnd`);
+the box shows its end (`TestModel_HookFix_ALongReportShowsItsEnd`). `s` in that box offers the report
+to the agent; see "What is sent, and where".
 Closing the pane commits nothing and answers no question
 (`TestModel_KeepDraft_ClosingThePaneWithTheBoxOpenCommitsNothing`). The message loses control characters and the
 characters that draw nothing, as on screen (`TestRepo_CommitStaged_MessagesCarryNoInvisibleCharacters`).
 
 ## What is sent, and where
 
-Two things, each only on your key press: your comments, pasted into an agent's input after `s` and
-`y` and never submitted; and the request for a commit message, given to the program you picked after
-`C` and `y`. Nothing else.
+Three things, each only on your key press: your comments, pasted into an agent's input after `s` and
+`y` and never submitted; what git and your hooks printed when they refused a commit, pasted the same
+way after `s` in that box and `y`; and the request for a commit message, given to the program you
+picked after `C` and `y`. Nothing else.
 
 ### The commit message request
 
@@ -476,6 +483,37 @@ Two things, each only on your key press: your comments, pasted into an agent's i
   again. `TestSender_Send_AFailureDuringThePasteIsReportedAsUncertain`,
   `TestModel_Deliver_AnUncertainPasteSaysSoAndDoesNotMarkAnythingSent`.
 
+### What your hooks printed, when they refused a commit
+
+When git or your hooks refuse a commit, the box that shows what they printed offers `s`. It goes the
+way the comments go: the same agents (only the review pane's own tab), the same question, the state
+read again just before the paste, a blocked agent refused, an unclear one asked about a second time,
+an uncertain paste reported as uncertain, and nothing submitted. One function in the pane
+(`offer`, `ask` and `deliver` in `internal/ui/send.go`) sends both.
+
+- Nothing is sent without `s` in that box, then `y`. Any other key closes the box and is not acted on;
+  cancelling the question, or Esc in the list of agents, goes back to the box
+  (`TestModel_HookFix_SSendsWhatTheHooksPrintedToTheAgent`, `TestModel_HookFix_AnyOtherKeyClosesTheBox`,
+  `TestModel_HookFix_CancellingGoesBackToTheBox`, `TestModel_HookFix_WithSeveralAgentsEscFromTheListGoesBackToTheBox`,
+  `TestModel_HookFix_ABlockedAgentGetsNothingAndTheBoxComesBack`).
+- It is offered only in a pane Herdr opened, and only for git's own refusal with something printed
+  (`TestModel_HookFix_IsOfferedOnlyWithAnAgentToSendToAndHooksThatPrinted`).
+- **What is pasted** is fixed instructions (fix what they report; do not stage or commit), the names of
+  the staged files, and the report as the commit kept it (see "Commits"), between fences longer than any
+  run of backticks in it (`TestHookPayload_SaysWhatToDoAndHoldsEverythingTheHooksPrinted`,
+  `TestHookPayload_TheFenceIsLongerThanAnyInTheOutput`). Every line is cleaned as the comments are:
+  the only control character in it is the line break, so nothing a hook printed can end the paste
+  early (`TestHookPayload_NothingAHookPrintedCanEndThePaste`).
+- **Read the box before you press `s`.** A hook can print anything it can read: environment values,
+  paths, a token a careless script echoes. What you send goes into the agent's input, and from there to
+  that agent's provider.
+- The agent's fix is not staged for you, and the pane does not commit it: you review it, stage it with
+  `Space`, and press `C`, which reopens your kept message.
+- In the desktop app, the engine writes the same text into its answer to a refused `commit` (`fix`), and
+  the mod pastes it the same way after `s` and `y`, through the clipboard, where it stays afterwards as
+  the comments do: what the hooks printed is then on your clipboard too
+  (`TestHandle_ARefusedCommitAnswersWithTheTextForTheAgent`, `TestHandle_OnlyARefusedCommitCarriesTheTextForTheAgent`).
+
 ## Local connections
 
 One: Herdr's own Unix domain socket, at the path Herdr passes in `HERDR_SOCKET_PATH`. It is opened with
@@ -506,7 +544,7 @@ These are all the requests the plugin can send. The list is enforced when a requ
 | `pane.get` | turn hook; `s` | Learn which directory an agent that started a turn is working in; learn which tab the review pane is in now |
 | `agent.list` | `s` | Find the agents in the review pane's tab |
 | `agent.get` | `s`, after `y` | Read the agent's state immediately before pasting |
-| `pane.send_input` | `s`, after `y` | Paste the comments into the agent's input |
+| `pane.send_input` | `s`, after `y` | Paste the comments, or a refused commit's report, into the agent's input |
 
 `pane.process_info` returns the command lines of the processes in those panes. For the actions they
 are compared with this plugin's own binary and then discarded. During a commit they are shown in its

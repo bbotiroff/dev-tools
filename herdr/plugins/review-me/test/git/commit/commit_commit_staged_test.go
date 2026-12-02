@@ -387,3 +387,71 @@ func TestRepo_CommitStaged_ARefusingHookIsStillReportedInFull(t *testing.T) {
 		t.Errorf("the writer holds %q; want both lines as well", got)
 	}
 }
+
+// A long report keeps its start and, above all, its end, where a hook's
+// verdict usually is. What was left out between them is said, on a line of
+// its own.
+func TestRepo_CommitStaged_ALongRefusalKeepsTheStartAndTheEnd(t *testing.T) {
+	r, repo := gittest.Committable(t)
+	r.Write("edited.txt", "ONE\ntwo\n")
+	r.Git("add", "edited.txt")
+	script := "#!/bin/sh\necho 'FIRST LINE'\ni=0\nwhile [ $i -lt 4000 ]; do echo \"middle line $i of a long report from the linter\"; i=$((i+1)); done\necho 'LAST LINE: 3 problems'\nexit 1\n"
+	gittest.WriteScript(t, filepath.Join(r.Dir, ".git", "hooks", "pre-commit"), script)
+
+	_, err := repo.CommitStaged(gittest.Ctx, "Will be stopped", "", nil)
+
+	var exit *git.ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("err = %v, want git's exit", err)
+	}
+	out := exit.Stderr
+	for _, want := range []string{"FIRST LINE", "LAST LINE: 3 problems", " KB left out …\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the report does not hold %q", want)
+		}
+	}
+	if len(out) > 70<<10 {
+		t.Errorf("the report is %d bytes, want about 64 KB", len(out))
+	}
+	// Whole lines on both sides of the gap.
+	before, after, _ := strings.Cut(out, "… ")
+	if !strings.HasSuffix(before, "\n") || !strings.HasPrefix(after[strings.Index(after, "\n")+1:], "middle line") {
+		t.Errorf("the gap does not sit between whole lines:\n…%s\n[gap]\n%s…", before[len(before)-80:], after[:80])
+	}
+}
+
+// Colours and rewritten lines are settled before anyone reads the report.
+func TestRepo_CommitStaged_ARefusalIsReadWithoutColoursOrRewrittenLines(t *testing.T) {
+	r, repo := gittest.Committable(t)
+	r.Write("edited.txt", "ONE\ntwo\n")
+	r.Git("add", "edited.txt")
+	gittest.WriteScript(t, filepath.Join(r.Dir, ".git", "hooks", "pre-commit"),
+		"#!/bin/sh\nprintf '\\033[31merror\\033[0m in edited.txt\\n'\nprintf 'checking 1/2\\rchecking 2/2\\n'\nexit 1\n")
+
+	_, err := repo.CommitStaged(gittest.Ctx, "Will be stopped", "", nil)
+
+	var exit *git.ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("err = %v, want git's exit", err)
+	}
+	if want := "error in edited.txt\nchecking 2/2\n"; exit.Stderr != want {
+		t.Errorf("report = %q, want %q", exit.Stderr, want)
+	}
+}
+
+// Found while keeping the end of long reports: a commit that went through
+// with hooks printing more than 64 KiB came back as "stopped after the
+// commit was made".
+func TestRepo_CommitStaged_AHookThatPrintsALotDoesNotTurnACommitIntoAWarning(t *testing.T) {
+	r, repo := gittest.Committable(t)
+	r.Write("edited.txt", "ONE\ntwo\n")
+	r.Git("add", "edited.txt")
+	gittest.WriteScript(t, filepath.Join(r.Dir, ".git", "hooks", "pre-commit"),
+		"#!/bin/sh\ni=0\nwhile [ $i -lt 4000 ]; do echo \"all good, line $i of a long and happy report\"; i=$((i+1)); done\nexit 0\n")
+
+	done, err := repo.CommitStaged(gittest.Ctx, "Loud but fine", "", nil)
+
+	if err != nil || done.Warning != "" || done.Hash == "" {
+		t.Errorf("done = %+v, err = %v; want a commit with no warning", done, err)
+	}
+}

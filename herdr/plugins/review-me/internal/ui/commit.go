@@ -9,6 +9,7 @@ import (
 
 	"github.com/bbotiroff/dev-tools/herdr/plugins/review-me/internal/git"
 	"github.com/bbotiroff/dev-tools/herdr/plugins/review-me/internal/harness"
+	"github.com/bbotiroff/dev-tools/herdr/plugins/review-me/internal/review"
 	"github.com/bbotiroff/dev-tools/herdr/plugins/review-me/internal/tty"
 )
 
@@ -39,10 +40,11 @@ type (
 		err     error
 	}
 	committed struct {
-		job  int
-		done git.Committed
-		err  error
-		took time.Duration // hooks included
+		job    int
+		done   git.Committed
+		err    error
+		took   time.Duration // hooks included
+		staged []string      // the paths the commit was confirmed for
 	}
 )
 
@@ -79,6 +81,13 @@ func (m *Model) commitKey() {
 		return
 	case len(m.stagedChanges()) == 0:
 		m.flash = "Nothing is staged. Stage files with Space first."
+		return
+	}
+	if m.lastMessage != "" {
+		// The message of a commit that did not go through, after your hooks
+		// refused it, say: it is offered again as it was. Emptying the box
+		// and pressing Esc lets the next C ask for a new one.
+		m.openCommitBox("your message from the last try; Enter when done, Esc cancels")
 		return
 	}
 	if m.Opts.Suggester == nil {
@@ -261,13 +270,17 @@ func (m *Model) startCommit(text, confirmed string) {
 	job := m.jobs
 	m.Job, m.committing = job, true
 	src := m.src
+	var staged []string
+	for _, change := range m.stagedChanges() {
+		staged = append(staged, change.Path)
+	}
 	out, stopWatch := m.startWatch(job)
 	started := time.Now()
 	go func() {
 		done, err := src.CommitStaged(text, confirmed, out)
 		took := time.Since(started)
 		stopWatch()
-		m.post(committed{job, done, err, took})
+		m.post(committed{job, done, err, took, staged})
 	}()
 }
 
@@ -313,14 +326,16 @@ func (m *Model) finish(ev tty.Event) {
 		if ev.err != nil {
 			// What git or a refusing hook printed, line by line: lint
 			// errors and failing tests are read as lines.
-			lines := []string{ev.err.Error()}
+			box := &notice{title: "Not committed", lines: []string{ev.err.Error()}, note: "Your message is kept: press C."}
 			var exit *git.ExitError
 			if errors.As(ev.err, &exit) && strings.TrimSpace(exit.Stderr) != "" {
-				lines = []string{fmt.Sprintf("git commit stopped (exit %d). What it printed:", exit.Code), ""}
-				lines = append(lines, strings.Split(strings.TrimRight(exit.Stderr, "\n"), "\n")...)
+				box.lines = []string{fmt.Sprintf("git commit stopped (exit %d). What it printed:", exit.Code), ""}
+				box.lines = append(box.lines, strings.Split(strings.TrimRight(exit.Stderr, "\n"), "\n")...)
+				box.endFirst = true
+				box.action = m.hookFix(box, exit.Code, exit.Stderr, ev.staged)
 			}
 			m.load()
-			m.popup = &notice{title: "Not committed", lines: lines, note: "Your message is kept: press C."}
+			m.popup = box
 			return
 		}
 		m.lastMessage = ""
@@ -345,6 +360,45 @@ func (m *Model) finish(ev tty.Event) {
 		lines = append(lines, "Look at it with git show "+short+".")
 		m.popup = &notice{title: "Committed " + short, lines: lines, note: ev.done.Subject}
 	}
+}
+
+// hookFix is the s key of the box that says your hooks refused a commit: it
+// offers what they printed to the agent in the tab, so that it can fix what
+// they found. Like the comments, it is pasted only after a y, and nothing is
+// submitted. Without Herdr there is no agent to offer it to.
+func (m *Model) hookFix(box *notice, code int, output string, staged []string) *noticeAction {
+	if m.Opts.Sender == nil {
+		return nil
+	}
+	lines := strings.Count(strings.Trim(output, "\n"), "\n") + 1
+	what := fmt.Sprintf("what git and the hooks printed (%d lines)", lines)
+	if lines == 1 {
+		what = "what git and the hooks printed (1 line)"
+	}
+	switch len(staged) {
+	case 0:
+	case 1:
+		what += " and the staged file's name"
+	default:
+		what += fmt.Sprintf(" and the %d staged file names", len(staged))
+	}
+	reopen := func() { m.popup = box }
+	return &noticeAction{key: "s", label: "s sends this to the agent", more: "s sends all of them", run: func() {
+		m.offer(delivery{
+			title: "Send to the agent",
+			ask: func(label string) string {
+				return fmt.Sprintf("Send %s to %s, so that it can fix what they found? They are pasted into its input; nothing is submitted.", what, label)
+			},
+			pick: "Send what the hooks printed to which agent?",
+			noun: "The hooks' output",
+			kept: "Press s to try again.",
+			text: func() string { return review.HookPayload(code, output, staged) },
+			done: func(label string) {
+				m.flash = "Pasted into the input of " + label + "; press Enter there. When the fix is in, stage it with Space and press C: your message is kept."
+			},
+			back: reopen,
+		})
+	}}
 }
 
 // commitBoxLines draws the message box across the whole width.

@@ -25,6 +25,9 @@ type picker struct {
 	anchor   string // value of the marked item
 	freeText bool   // Enter with no match chooses the typed text itself
 	choose   func(values []string)
+	// cancel, when set, runs after Esc closes the picker without a choice.
+	cancel    func()
+	cancelled bool
 }
 
 // visible returns the items the filter leaves, in their original order.
@@ -60,6 +63,7 @@ func (p *picker) key(key tty.Key, pageSize int) (done bool) {
 	}
 	switch name := key.String(); name {
 	case "esc":
+		p.cancelled = true
 		return true
 	case "enter":
 		return p.accept(visible)

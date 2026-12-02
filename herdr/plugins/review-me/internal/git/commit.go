@@ -129,6 +129,12 @@ func (r *Repo) CommitStaged(ctx context.Context, message, confirmed string, out 
 	commitCtx, cancel := context.WithTimeout(ctx, CommitTimeout)
 	defer cancel()
 	_, err = r.run(commitCtx, Committing, []byte(message), out, CommitCommand...)
+	var exit *ExitError
+	if errors.As(err, &exit) {
+		// What git and the hooks printed is read as text, in the pane, in the
+		// app and by an agent: colours and rewritten lines are settled here.
+		exit.Stderr = tty.Printed(exit.Stderr)
+	}
 	head, headErr := r.resolve(ctx, "HEAD")
 	switch {
 	case err != nil && (headErr != nil || head == base):

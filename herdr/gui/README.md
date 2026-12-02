@@ -125,6 +125,9 @@ share settings, comments, the picked program and the last turn of each checkout.
   checks as the plugin: a blocked agent is refused, an unknown state asks twice. The focus moves to the
   agent first, and only once it has it are the comments put on the clipboard, pasted and marked sent;
   you read them there and press Enter.
+- **A refused commit's box** offers `s`: what git and your hooks printed goes to the agent the same way,
+  after a question, and **it stays on your clipboard too**. A hook can print anything it can read, so
+  read the box first.
 - **Last turn** is recorded while a review pane is open anywhere in the app (hidden in another tab counts),
   in the dev-tools layout once its Review panel has been opened (from then on, shown or not, as long as
   that layout is shown), or by the review-me plugin in Herdr. A turn that starts while none of them

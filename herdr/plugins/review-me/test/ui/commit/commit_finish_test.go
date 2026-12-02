@@ -36,7 +36,7 @@ func TestModel_Finish_AFailedCommitSaysWhyAndKeepsTheMessage(t *testing.T) {
 	uitest.WantDrawn(t, m, uitest.Wide, " Staged (2)")
 
 	uitest.Press(m, "x") // closes the box
-	uitest.Press(m, "C", "n")
+	uitest.Press(m, "C") // the kept message is offered again, without asking for a new one
 	if got := boxText(m); got != "Keep me" {
 		t.Errorf("box = %q, want the message that was not committed", got)
 	}
@@ -81,15 +81,16 @@ func TestModel_Finish_ALateSuggestionNeverReplacesYourText(t *testing.T) {
 		}
 	})
 	t.Run("a kept message", func(t *testing.T) {
-		m, src, _ := uitest.Committing(t)
+		// A kept message reopens as it was, and the program is not asked: no
+		// suggestion can arrive to replace it.
+		m, src, agent := uitest.Committing(t)
 		src.CommitErr = errors.New("git commit: exit 1: refused")
 		uitest.Press(m, "C", "n", "Kept text", "enter", "y")
 		uitest.Settle(t, m)
 		src.CommitErr = nil
-		uitest.Press(m, "x", "C", "y") // close the refusal, then run the program with the kept text in the box
-		uitest.Settle(t, m)
-		if got := boxText(m); got != "Kept text" {
-			t.Errorf("box = %q, want the kept message", got)
+		uitest.Press(m, "x", "C")
+		if got := boxText(m); got != "Kept text" || agent.Asked != 0 {
+			t.Errorf("box = %q, program asked %d time(s); want the kept message and no program", got, agent.Asked)
 		}
 	})
 	t.Run("at the final question", func(t *testing.T) {
@@ -101,7 +102,7 @@ func TestModel_Finish_ALateSuggestionNeverReplacesYourText(t *testing.T) {
 		uitest.Settle(t, m)
 		uitest.Press(m, "y")
 		uitest.Settle(t, m)
-		uitest.Press(m, "x", "C", "n")
+		uitest.Press(m, "x", "C")
 		if got := boxText(m); got != "Typed" {
 			t.Errorf("box = %q, want the text that was typed", got)
 		}

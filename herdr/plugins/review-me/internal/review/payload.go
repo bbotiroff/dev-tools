@@ -28,6 +28,53 @@ func (c Comment) Where() string {
 	return fmt.Sprintf("%ss %d-%d", what, c.Start, c.End)
 }
 
+// HookPayload is the text handed to the agent when a commit was refused: what
+// to do, the files that were staged, and what git and the hooks printed, as
+// much of it as the commit kept. It is cleaned line by line, as Payload is:
+// nothing the hooks printed can end the paste early.
+func HookPayload(code int, output string, staged []string) string {
+	var b strings.Builder
+	line := func(text string) {
+		b.WriteString(tty.Clean(text))
+		b.WriteByte('\n')
+	}
+	line(fmt.Sprintf("My git commit was refused (git commit exited %d). Below is what git and my hooks printed.", code))
+	line("Please fix the problems they report. Don't stage or commit: I'll review your changes, stage them and commit.")
+	if len(staged) > 0 {
+		b.WriteByte('\n')
+		line(fmt.Sprintf("Staged files (%d):", len(staged)))
+		for _, path := range staged {
+			line("- " + path)
+		}
+	}
+	printed := strings.Trim(tty.Printed(output), "\n")
+	// The fence is longer than any run of backticks in the output, so the
+	// output cannot close it.
+	fence := strings.Repeat("`", max(3, longestRun(printed, '`')+1))
+	b.WriteByte('\n')
+	line("What git and the hooks printed:")
+	line(fence + "text")
+	for _, row := range strings.Split(printed, "\n") {
+		line(row)
+	}
+	line(fence)
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// longestRun is the length of the longest run of c in s.
+func longestRun(s string, c byte) int {
+	longest, run := 0, 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == c {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	return longest
+}
+
 // Payload is the text handed to the agent for a set of comments: the prefix,
 // if there is one, then each comment with the file and lines it is about,
 // those lines quoted, and the comment itself.

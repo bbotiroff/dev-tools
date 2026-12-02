@@ -321,67 +321,27 @@ type liveOutput struct {
 	// restart is set by a carriage return: the next text replaces the line.
 	// Until then the line keeps showing, and "\r\n" ends it as it is.
 	restart bool
-	state   escapeState
+	escapes tty.Escapes
 }
-
-// escapeState is where the writer is in a terminal escape sequence, which may
-// arrive split across writes.
-type escapeState int
-
-const (
-	plainText escapeState = iota
-	afterEscape
-	inCSI    // ESC [ … until a final byte
-	inString // ESC ] (OSC) and ESC P, X, ^, _ … until BEL or ESC \
-	inStringAfterEscape
-)
 
 func (o *liveOutput) Write(p []byte) (int, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for _, b := range p {
-		switch o.state {
-		case afterEscape:
-			switch b {
-			case '[':
-				o.state = inCSI
-			case ']', 'P', 'X', '^', '_':
-				o.state = inString
-			default:
-				o.state = plainText // a two-byte sequence
-			}
-		case inCSI:
-			if b >= 0x40 && b <= 0x7e {
-				o.state = plainText
-			}
-		case inString:
-			switch b {
-			case 0x07:
-				o.state = plainText
-			case 0x1b:
-				o.state = inStringAfterEscape
-			}
-		case inStringAfterEscape:
-			if b == '\\' {
-				o.state = plainText
-			} else {
-				o.state = inString
-			}
+		if !o.escapes.Plain(b) {
+			continue
+		}
+		switch b {
+		case '\n':
+			o.endLine()
+		case '\r':
+			o.restart = true
 		default:
-			switch b {
-			case 0x1b:
-				o.state = afterEscape
-			case '\n':
-				o.endLine()
-			case '\r':
-				o.restart = true
-			default:
-				if o.restart {
-					o.current, o.restart = o.current[:0], false
-				}
-				if len(o.current) < maxOutputLine {
-					o.current = append(o.current, b)
-				}
+			if o.restart {
+				o.current, o.restart = o.current[:0], false
+			}
+			if len(o.current) < maxOutputLine {
+				o.current = append(o.current, b)
 			}
 		}
 	}
