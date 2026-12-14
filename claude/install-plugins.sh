@@ -16,30 +16,36 @@ export PATH="$HOME/.local/bin:$PATH"
 # on the terminal instead: BatchMode makes it fail at once, so HTTPS is used.
 export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}"
 
-command -v claude >/dev/null 2>&1 || { echo "⚠ Claude Code is not installed: no plugins installed"; exit 1; }
+# The native install, which install.sh puts in ~/.local/bin, is first on PATH.
+CLAUDE="$(command -v claude 2>/dev/null)"
+[[ -n "$CLAUDE" ]] || { echo "⚠ Claude Code is not installed: no plugins installed"; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "⚠ jq is not installed: no plugins installed"; exit 1; }
+echo "Using $CLAUDE ($("$CLAUDE" --version 2>/dev/null))"
 
 failed=0
 
-# The official marketplace is known to most installs but is not listed in the settings.
-known_markets="$(claude plugin marketplace list --json 2>/dev/null | jq -r '.[].repo // empty' 2>/dev/null)"
-markets=("anthropics/claude-plugins-official")
-while IFS= read -r repo; do
-  [[ -n "$repo" ]] && markets+=("$repo")
-done < <(jq -r '.extraKnownMarketplaces // {} | .[].source | select(.source == "github") | .repo' "$DEFAULTS")
+# name<TAB>repo for each marketplace. The official one is known to most installs
+# but is not listed in the settings.
+markets="claude-plugins-official	anthropics/claude-plugins-official"
+markets+=$'\n'"$(jq -r '.extraKnownMarketplaces // {} | to_entries[] | select(.value.source.source == "github") | "\(.key)\t\(.value.source.repo)"' "$DEFAULTS")"
 
-for repo in "${markets[@]}"; do
-  if grep -qxF "$repo" <<<"$known_markets"; then
+known_repos="$("$CLAUDE" plugin marketplace list --json 2>/dev/null | jq -r '.[].repo // empty' 2>/dev/null)"
+missing_markets=""
+while IFS=$'\t' read -r name repo; do
+  [[ -n "$repo" ]] || continue
+  if grep -qxF "$repo" <<<"$known_repos"; then
     echo "✓ Marketplace $repo is known"
-  elif claude plugin marketplace add "$repo" </dev/null; then
+  elif "$CLAUDE" plugin marketplace add "$repo" </dev/null; then
     echo "✓ Added marketplace $repo"
   else
-    echo "⚠ Could not add marketplace $repo"
+    echo "⚠ Could not add marketplace $repo. If the error above is \"Invalid schema\","
+    echo "  this Claude Code is too old for it: run claude update (or install.sh), then dtu."
+    missing_markets+="$name"$'\n'
     failed=1
   fi
-done
+done <<<"$markets"
 
-installed="$(claude plugin list --json 2>/dev/null | jq -r '.[].id // empty' 2>/dev/null)"
+installed="$("$CLAUDE" plugin list --json 2>/dev/null | jq -r '.[].id // empty' 2>/dev/null)"
 # A plugin your own settings.json sets to false stays uninstalled.
 settings="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
 turned_off="$(jq -r '.enabledPlugins // {} | to_entries[] | select(.value == false) | .key' "$settings" 2>/dev/null)"
@@ -49,7 +55,9 @@ while IFS= read -r id; do
     echo "✓ Plugin $id is turned off in $settings: skipped"
   elif grep -qxF "$id" <<<"$installed"; then
     echo "✓ Plugin $id is installed"
-  elif claude plugin install "$id" </dev/null; then
+  elif grep -qxF "${id##*@}" <<<"$missing_markets"; then
+    echo "⚠ Plugin $id skipped: its marketplace could not be added"
+  elif "$CLAUDE" plugin install "$id" </dev/null; then
     echo "✓ Installed plugin $id"
   else
     echo "⚠ Could not install plugin $id"

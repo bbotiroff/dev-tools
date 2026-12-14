@@ -87,11 +87,21 @@ setBBotiroffZshProfile() {
 }
 
 installClaudeCode() {
-  if command -v claude >/dev/null 2>&1; then
-    echo "✓ Claude Code is installed"
+  # The native install (~/.local/bin/claude, first on PATH) keeps itself up to date.
+  # Another claude found first (Homebrew, npm, an app's copy) may be too old to read
+  # the plugin marketplace, so the native one is installed in front of it.
+  local native="$HOME/.local/bin/claude"
+  if [[ -x "$native" ]]; then
+    echo "✓ Claude Code is installed: $("$native" --version 2>/dev/null)"
+    "$native" update </dev/null || echo "⚠ claude update failed: going on with this version"
     return 0
   fi
-  curl -fsSL https://claude.ai/install.sh | bash
+  local other
+  other="$(command -v claude 2>/dev/null)"
+  if [[ -n "$other" ]]; then
+    echo "Found $other ($("$other" --version 2>/dev/null)): installing the native Claude Code in front of it"
+  fi
+  curl -fsSL https://claude.ai/install.sh | bash && [[ -x "$native" ]]
 }
 
 setupClaudeCode() {
