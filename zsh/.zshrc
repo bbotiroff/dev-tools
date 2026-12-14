@@ -1,5 +1,8 @@
 autoload -U colors && colors
 
+# Native installs (Claude Code, Herdr's herdr-app link) put their commands here.
+[[ ":$PATH:" == *":$HOME/.local/bin:"* ]] || export PATH="$HOME/.local/bin:$PATH"
+
 # Source dev-tools configuration files with error handling
 [[ -f "$BBOTIROFF_DEV_TOOL_PATH/shortcutsrc" ]] && source $BBOTIROFF_DEV_TOOL_PATH/shortcutsrc
 [[ -f "$BBOTIROFF_DEV_TOOL_PATH/aliasrc" ]] && source $BBOTIROFF_DEV_TOOL_PATH/aliasrc

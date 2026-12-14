@@ -44,14 +44,32 @@ The installation scripts and shell configurations are hardcoded to expect the de
 
 ## Prerequisites
 
-- macOS (Intel or Apple Silicon)
+- macOS on Apple Silicon (the Herdr app needs it; the rest also runs on Intel, untested)
 - Admin access (for Homebrew installation)
-- Git installed
 - Terminal access (Terminal.app, iTerm2, or similar)
 
 ## Installation
 
-### Fresh Installation
+### New Mac: one command
+
+```bash
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/bbotiroff/dev-tools/master/bootstrap.sh)"
+```
+
+`bootstrap.sh` asks for your password once, installs Homebrew (which brings the Xcode Command Line Tools and git), clones this repo to `~/Workspace/dev-tools` and runs `install.sh`. Use `bash -c` as shown rather than `curl … | bash`: through a pipe, the password prompts don't work.
+
+`install.sh` doesn't stop at a failed step. At the end it lists the steps that failed and what is left to do by hand:
+- `gh auth login`, then `gh auth setup-git`
+- `claude`, to sign in to Claude Code
+- `git config --global user.name` and `user.email`
+- copy `~/.ssh` and `~/.aws` from the old Mac
+- open Herdr once and run `dtu`, if the Herdr app hadn't started during the install
+
+Both scripts are safe to run again; a second run retries what failed.
+
+### Manual installation
+
+Git has to be installed first (`xcode-select --install`).
 
 1. **Create the Workspace directory** (if it doesn't exist):
    ```bash
@@ -77,10 +95,11 @@ The installation scripts and shell configurations are hardcoded to expect the de
 
 The installation will:
 - Install Homebrew (if not present)
-- Install CLI tools and applications
+- Install the CLI tools and applications in the `Brewfile`
 - Configure your shell with enhancements
 - Set up git shortcuts and worktree management
-- Configure Claude Code (if installed)
+- Install Claude Code, its statusline, skills and plugins
+- Build the review-me plugin and install the Herdr app's mods
 
 ## Updating
 
@@ -103,7 +122,8 @@ bash update.sh
 
 The update process will:
 - ✅ Pull latest changes from git
-- ✅ Install any missing packages
+- ✅ Install any missing formulae from the `Brewfile` (apps are installed only by `install.sh`)
+- ✅ Install Claude Code plugins listed in `claude/settings.defaults.json`
 - ✅ Fix configuration issues
 - ✅ Create backups before making changes
 - ✅ Validate the installation
@@ -236,26 +256,38 @@ Quick access to tools:
 
 ## What Gets Installed
 
+The list lives in the `Brewfile`; Claude Code comes from its own installer.
+
 ### CLI Tools
 - `kubectx` - Kubernetes context switcher
-- `awscli` - AWS command line interface
+- `awscli` & `awscli-local` - AWS command line interface
 - `minikube` - Local Kubernetes
 - `helm` - Kubernetes package manager
 - `azure-cli` - Azure CLI
 - `jq` - JSON processor
 - `k9s` - Kubernetes CLI UI
-- `node` & `nodenv` - Node.js management
+- `node`, `nodenv` & `nvm` - Node.js management
+- `fzf` - fuzzy finder (`aws-ctx`, `brunoc`)
+- `gh` - GitHub CLI (`ghs` is `gh stack`)
+- `go` - builds the review-me plugin
+- `herdr` - Herdr in the terminal
 
 ### Applications
-- Visual Studio Code
+- Visual Studio Code, with the Bruno extension (the engine of the bruno-client mod)
 - Docker Desktop
 - Postman
 - Another Redis Desktop Manager
 - PowerShell
 - 1Password
 - Google Chrome
-- Claude Code
 - MongoDB Compass
+- Herdr (the desktop app)
+- Bruno
+- Claude Code (native installer, in `~/.local/bin`)
+
+### Claude Code
+- The statusline (`claude/statusline-command.sh`) and the skills in `claude/skills`
+- The plugins and preferences in `claude/settings.defaults.json`. They only fill in what your `~/.claude/settings.json` doesn't already set, so a model or plugin you change locally stays changed after `dtu`. To turn a listed plugin off, set it to `false`.
 
 ### Zsh Plugins
 - `zsh-autosuggestions` - Fish-like autosuggestions

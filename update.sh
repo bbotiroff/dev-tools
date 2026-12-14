@@ -72,20 +72,29 @@ update_repository() {
     fi
 }
 
-# Function to install missing brew packages
+# Function to install the Brewfile's formulae that are missing. Only formulae:
+# its casks are installed once, by install.sh, since apps installed outside
+# Homebrew (from a download) would make brew fail here.
 install_missing_packages() {
-    log_info "Checking for missing brew packages..."
+    log_info "Checking for missing brew formulae..."
 
-    local packages=("zsh-autosuggestions" "zsh-syntax-highlighting" "zsh-history-substring-search" "zsh-navigation-tools")
+    local brewfile="$SCRIPT_DIR/Brewfile"
+    if [[ ! -f "$brewfile" ]]; then
+        log_warning "No Brewfile in $SCRIPT_DIR, skipping"
+        return 0
+    fi
 
-    for package in "${packages[@]}"; do
-        if ! brew list "$package" &>/dev/null; then
-            log_info "Installing missing package: $package"
-            brew install "$package"
+    local installed formula
+    installed="$(brew list --formula -1)"
+    # brew bundle list may print progress lines first: keep only bare names.
+    while IFS= read -r formula; do
+        if grep -qxF "${formula##*/}" <<<"$installed"; then
+            log_success "$formula is already installed"
         else
-            log_success "$package is already installed"
+            log_info "Installing missing formula: $formula"
+            brew install "$formula" || log_warning "Could not install $formula"
         fi
-    done
+    done < <(brew bundle list --file="$brewfile" --formula 2>/dev/null | grep -E '^[A-Za-z0-9@._+/-]+$')
 }
 
 # Function to fix zsh configuration
@@ -159,7 +168,12 @@ setup_claude_code() {
         fi
     fi
 
-    # Setup/update settings.json
+    # Setup/update settings.json: settings.defaults.json (plugins, model, …) fills
+    # what is missing, existing settings win over it, and the template
+    # (statusLine) wins over both, so local choices survive an update.
+    local defaults="$SCRIPT_DIR/claude/settings.defaults.json"
+    # Without defaults, merging the template twice gives the plain template merge.
+    [[ -f "$defaults" ]] || defaults="$SCRIPT_DIR/claude/settings.json.template"
     if [[ -f "$SCRIPT_DIR/claude/settings.json.template" ]]; then
         if [[ -f "$HOME/.claude/settings.json" ]]; then
             # Backup existing settings
@@ -167,8 +181,7 @@ setup_claude_code() {
 
             # Try to merge settings using jq if available
             if command -v jq &> /dev/null; then
-                # Merge statusline configuration into existing settings
-                jq -s '.[0] * .[1]' "$HOME/.claude/settings.json" "$SCRIPT_DIR/claude/settings.json.template" > "$HOME/.claude/settings.json.tmp" 2>/dev/null && {
+                jq -s '.[0] * .[1] * .[2]' "$defaults" "$HOME/.claude/settings.json" "$SCRIPT_DIR/claude/settings.json.template" > "$HOME/.claude/settings.json.tmp" 2>/dev/null && {
                     mv "$HOME/.claude/settings.json.tmp" "$HOME/.claude/settings.json"
                     log_success "Updated Claude Code settings (existing settings preserved)"
                 } || {
@@ -183,11 +196,22 @@ setup_claude_code() {
                     log_info "Claude Code settings already has statusline configured"
                 fi
             fi
+        elif command -v jq &> /dev/null; then
+            # No existing settings: the defaults with the template on top
+            jq -s '.[0] * .[1]' "$defaults" "$SCRIPT_DIR/claude/settings.json.template" > "$HOME/.claude/settings.json"
+            log_success "Created Claude Code settings"
         else
-            # No existing settings, just copy template
             cp "$SCRIPT_DIR/claude/settings.json.template" "$HOME/.claude/settings.json"
-            log_success "Created Claude Code settings with statusline configuration"
+            log_warning "jq not found: created settings with the statusline only (no plugins or defaults)"
         fi
+    fi
+}
+
+# Function to install the Claude Code plugins listed in claude/settings.defaults.json
+setup_claude_plugins() {
+    log_info "Setting up Claude Code plugins..."
+    if [[ -f "$SCRIPT_DIR/claude/install-plugins.sh" ]]; then
+        bash "$SCRIPT_DIR/claude/install-plugins.sh" || log_warning "Some Claude Code plugins were not installed"
     fi
 }
 
@@ -236,6 +260,10 @@ setup_claude_skills() {
 # Function to install the Herdr desktop app's mods (herdr/gui/mods)
 setup_herdr_app_mods() {
     log_info "Setting up Herdr app mods..."
+    # review-me's engine builds offline, from the module cache (a no-op once it is filled).
+    if command -v go &>/dev/null && [[ -f "$SCRIPT_DIR/herdr/plugins/review-me/go.mod" ]]; then
+        (cd "$SCRIPT_DIR/herdr/plugins/review-me" && go mod download) || log_warning "go mod download failed for review-me"
+    fi
     if [[ -f "$SCRIPT_DIR/herdr/gui/install.sh" ]]; then
         bash "$SCRIPT_DIR/herdr/gui/install.sh" || log_warning "Herdr app mods were not installed"
     fi
@@ -338,7 +366,11 @@ main() {
     setup_claude_skills
     echo
 
-    # Step 5c: Install the Herdr desktop app's mods
+    # Step 5c: Install Claude Code plugins
+    setup_claude_plugins
+    echo
+
+    # Step 5d: Install the Herdr desktop app's mods
     setup_herdr_app_mods
     echo
 
