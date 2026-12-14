@@ -1,0 +1,11 @@
+headers {
+  x-collection: from-collection
+}
+
+vars:pre-request {
+  collVar: collection-value
+}
+
+script:pre-request {
+  bru.setVar("fromCollectionScript", "set-by-collection");
+}

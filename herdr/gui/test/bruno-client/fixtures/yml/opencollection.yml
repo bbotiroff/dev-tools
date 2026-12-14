@@ -1,0 +1,16 @@
+opencollection: 1.0.0
+
+info:
+  name: fixture-yml
+
+request:
+  headers:
+    - name: x-collection
+      value: from-collection
+  variables:
+    - name: collVar
+      value: collection-value
+  scripts:
+    - type: before-request
+      code: |-
+        bru.setVar("fromCollectionScript", "set-by-collection");

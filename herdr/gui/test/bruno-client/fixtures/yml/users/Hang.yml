@@ -1,0 +1,15 @@
+info:
+  name: Hang
+  type: http
+  seq: 3
+
+http:
+  method: GET
+  url: "{{baseUrl}}/hang"
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        await bru.sleep(6000);

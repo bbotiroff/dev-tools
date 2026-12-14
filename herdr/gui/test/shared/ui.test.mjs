@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const GUI = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SHARED = join(GUI, "shared");
-export const UI_MODS = ["dev-tools-tabs", "dev-tools-files", "env-editor", "review-me", "api-client", "db-client", "dev-tools-spaces", "dev-tools-agents", "bruno-client"];
+export const UI_MODS = ["dev-tools-tabs", "dev-tools-files", "env-editor", "review-me", "api-client", "db-client", "dev-tools-spaces", "dev-tools-agents", "bruno-client", "dev-tools-browser"];
 const icons = readdirSync(join(SHARED, "icons")).filter((f) => f.endsWith(".svg")).sort();
 
 test("every mod with the shared look has ui.js exactly as shared/ui.js (run herdr/gui/sync-ui.sh after editing it)", () => {

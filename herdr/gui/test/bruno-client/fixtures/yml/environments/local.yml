@@ -1,0 +1,6 @@
+name: local
+variables:
+  - name: baseUrl
+    value: http://127.0.0.1:__PORT__
+  - name: envVar
+    value: env-value

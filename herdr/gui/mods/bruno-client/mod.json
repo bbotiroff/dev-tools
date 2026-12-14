@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "focusable": true,
+  "palette": [
+    { "title": "Bruno", "command": "tab.new", "args": { "mod": "bruno-client", "name": "API" }, "words": "bruno api client http request collection rest graphql" }
+  ]
+}

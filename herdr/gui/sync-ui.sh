@@ -5,7 +5,7 @@
 # while a copy differs.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-MODS=(dev-tools-tabs dev-tools-files env-editor review-me api-client db-client dev-tools-spaces dev-tools-agents bruno-client)
+MODS=(dev-tools-tabs dev-tools-files env-editor review-me api-client db-client dev-tools-spaces dev-tools-agents bruno-client dev-tools-browser)
 for mod in "${MODS[@]}"; do
   dst="$HERE/mods/$mod"
   [[ -d "$dst" ]] || { echo "no mod $mod" >&2; exit 1; }

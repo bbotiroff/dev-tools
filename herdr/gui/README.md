@@ -27,10 +27,21 @@ also keeps its own panel width, the one you last dragged it to (at first Files 9
 DB 800 and Env 720 px, never leaving the terminals less than 360 px; a Files width saved before Files
 became an editor is widened to 900 once).
 
+**Browser** (the globe at the right end of the tab bar) opens this space's own Google Chrome: one per
+git checkout (a worktree gets its own), with a profile of its own, so logins stay, apart from other
+checkouts and from your everyday Chrome. Pressed again, it brings that Chrome to the front with its last
+tab. Right-click for **Open** (or **Show**) **browser**, **Quit browser** while it runs, and **Clear browser
+data…** once it has some (asks first; deletes that profile's logins, history and open tabs). Chrome opens
+as its own window beside Herdr (a mod can't embed a web page; the preview below draws one). The button runs
+`browserc.py` of dev-tools, whose path the installer writes to `mods/dev-tools-tabs/config.json`;
+`browserc` in a terminal does the same (`browserc open 3000` opens http://localhost:3000 in that
+checkout's Chrome), and `browserc port` starts it and prints the port its DevTools listen on (127.0.0.1
+only), for agents. Profiles: `~/Library/Application Support/dev-tools/browser/`.
+
 It is five files, all copies of Herdr's own made with Herdr's clone commands (`layout.clone`,
 `mod.clone`) and then edited: `layouts/dev-tools.json` (Herdr's `main`, its tab bar block pointed at
-the copy, the panel's Files block given `dev-tools-files` and its Changes block `review-me`, three blocks added, the panel's maximum width
-removed so the review's full width can fill any window), `mods/dev-tools-tabs` (Herdr's `tabs`, with the five buttons), `mods/dev-tools-files` (Herdr's `files`, see below), and
+the copy, the panel's Files block given `dev-tools-files` and its Changes block `review-me`, four blocks added (API, DB, Env and the preview's browser), the panel's maximum width
+removed so the review's full width can fill any window), `mods/dev-tools-tabs` (Herdr's `tabs`, with the five buttons and Browser), `mods/dev-tools-files` (Herdr's `files`, see below), and
 `mods/dev-tools-spaces` and `mods/dev-tools-agents` (Herdr's sidebar lists in the shared look below: a space's or an
 agent's name on its own line, where it is or what it works on under it, ahead/behind as plain grey counts). Herdr never updates a
 copy: when a Herdr update changes its main layout or tab bar, these stay as they were until they
@@ -40,6 +51,40 @@ The installer copies the layout to `~/.config/herdr-app/layouts/` and, the first
 window to it. To go back: Ctrl-Shift-L (it cycles through the layouts), or
 `herdr-app do layout.switch '{"name":"main"}'`. A layout's sizes and shown panels are remembered per
 layout, so the sizes you dragged in `main` start over in `dev-tools`.
+
+## The browser inside Herdr (preview)
+
+A preview, off in your own Herdr. `mods/dev-tools-browser` shows the Browser button's Chrome in
+Herdr's side panel instead of beside it. The globe opens it **full width**, like Review (the
+terminals hidden; **Exit full** puts it beside them; the globe again closes it and gives the terminals
+back; a terminal taking the keyboard, with ⌘[ ⌘] or a click on an agent, brings them back too). Chrome runs headless; the panel draws its page as pictures, sharp at your screen's scale, and sends
+the page your clicks, wheel and keys through a small helper (`mods/dev-tools-browser/helper/`, run by
+Node: VS Code's own, else a Node 22 or newer). While the page has the keyboard, ⌘L is the address, ⌘R
+reloads, and Herdr's pane and tab keys (⌘W, ⌘T, ⌘D, ⌘1…, ⌃Tab …) do nothing, so a Chrome habit can't
+close a hidden terminal; the first press of each says what it would have done. **Move to a Chrome
+window** (the box-and-arrow button left of Exit full) turns it into a normal Chrome window (pages reload,
+logins stay) and **Move into Herdr** back.
+Try it in a second, scratch Herdr window that leaves yours alone:
+
+```sh
+bash herdr/gui/test/try-browser.sh ~/Workspace/my-app   # a scratch Herdr, one space on that folder
+bash herdr/gui/test/try-browser.sh stop                 # quit it all; stop --clean also deletes its logins
+```
+
+It copies this checkout's mods to `/tmp/hrt/app`, turns the preview on there (`"browser": "panel"` in that
+copy's `mods/dev-tools-tabs/config.json`) and prints what to try. Its browsers' profiles are in
+`/tmp/hrt/browser` and their ports are 9500-9599, apart from yours; it never updates Herdr, and
+`browserc` and `herdr-app` typed in its terminals act on it. What the preview won't do, and what to use instead:
+
+- Typing accents, dead keys, an IME or Dictation straight into the page: **Type text…** (Herdr's own field).
+- Files dragged from Finder: the page's file picker (Herdr's file dialog).
+- Chrome's own UI (extensions, passwords, autofill, permission prompts, print), passkeys, Basic-auth
+  prompts, DevTools, date, time and colour pickers: a Chrome window.
+- Smooth video (up to 30 pictures a second while you use it, 10 while you watch), page zoom, find in page.
+- Sites that refuse headless browsers (some Google sign-ins, reCAPTCHA, some SSO): sign in in a Chrome
+  window, then **Move into Herdr**. Tabs Chrome restores when it starts load once with Chrome's headless
+  user agent (the helper sets a clean one only on the tabs it shows): reload one if a site complains.
+- Two browsers at once, or one for a remote space.
 
 ## The shared look
 
@@ -65,7 +110,8 @@ bash herdr/gui/install.sh    # also run by ./install.sh and ./update.sh
 
 It builds the review-me engine (`make build` in `herdr/plugins/review-me`, offline), copies each mod into
 `~/.config/herdr-app/mods/` (a changed copy replaces the installed one, which is kept in
-`~/.dev-tools-backup-<time>/`), tells review-me where its engine is (`mods/review-me/config.json`), and
+`~/.dev-tools-backup-<time>/`), tells review-me where its engine is (`mods/review-me/config.json`) and the tab bar and the browser where `browserc.py` is
+(`mods/dev-tools-tabs/config.json`, `mods/dev-tools-browser/config.json`), and
 runs `herdr-app check` on each. The app reloads mods by itself. `HERDR_APP_HOME` picks another app home.
 
 Keys, if you want them, go in `~/.config/herdr-app/keys.json` (that file is yours; this repository does
@@ -154,18 +200,40 @@ variables. Herdr's mods can't show the extension's own web screens, so the panel
   listed under **Opened before** for that project; nothing opens by itself.
 - **Requests.** The collection's tree as Bruno orders it, with a filter (every word in the method, name or
   folders). A request shows its method and URL and Bruno's tabs: Params, Body, Headers, Auth, Vars, Script,
-  Assert, Tests, Docs, Settings. Edits (URL, method, params, headers, body, vars, scripts, assertions,
-  tests) are a **draft**, kept in memory and sent as written; a dot marks a request with one, and
-  **Discard edits** goes back to the file. Drafts stay while Herdr runs, whichever project or collection you
-  look at meanwhile; quitting Herdr or reinstalling the panel drops them. **Nothing is written to the
-  collection yet**: saving comes next.
-  Auth, Docs and Settings are shown, not edited, for now.
+  Assert, Tests, Docs, Settings. Everything there can be edited: URL, method, params, headers, the body
+  (JSON, text, XML, SPARQL, form, multipart with files, a file, GraphQL), auth (every mode Bruno has, OAuth 2's
+  settings included), vars, scripts, assertions, tests, docs (Markdown, with a preview) and settings
+  (redirects, timeout, URL encoding). Edits are a **draft**, kept in memory and sent as written; a dot marks
+  a request with one. Drafts stay while Herdr runs, whichever project or collection you look at meanwhile;
+  quitting Herdr or reinstalling the panel drops them. Picked files are kept by their path in the
+  collection when they are inside it, as Bruno keeps them.
+- **Save** (⌘S, or **Save** beside the URL) writes the request through Bruno, in the collection's format, as
+  Bruno writes it; **Discard** goes back to the file as it is now. A draft with nothing really changed
+  writes nothing. Bruno writes the whole file: the first save of a request written by hand (or by an agent)
+  adds Bruno's default settings and may restyle single-line text (its meaning stays: checked on all 549
+  requests of a real collection). Each draft remembers the file it began from: when the file has changed
+  on disk since (an agent, git or another editor wrote it), the panel says so and saving asks first
+  (**Overwrite** or **Discard mine**). A request shown with no draft follows its file when it changes.
+- **New, rename, clone, delete.** The icons above the tree: **New request** and **New folder** go in the
+  picked folder (or the picked request's), **Rename**, **Clone** and **Delete** act on the picked request
+  or folder (a click picks it). Each goes through Bruno, as Bruno does it: names follow Bruno's rules for
+  files, a new request is a GET that inherits its auth, a clone goes last in its folder, a rename writes the
+  new name in the file too. Delete asks first, with the number of requests a folder holds, and removes the
+  files for good (git can bring back what it tracks). Drafts, the request shown and open folders follow a
+  rename; a delete drops the drafts it takes. Nothing outside the collection, the collection itself or its
+  `environments/` can be renamed or deleted from here.
 - **Send** (⌘Enter) runs the request in the engine. **Cancel** stops a request on its way; one still in its
   pre-request script (a sign-in waiting on the network, say) is let go at once, and the request is stopped
   if the script ever lets it out. The response shows the status,
   time, size and how many tests passed, with Body, Headers, Timeline, Tests (tests and assertions) and
   Console (the scripts' logs).
 - **Environments** of the collection are chips (click again for none); the choice is kept per collection.
+  **+** makes one and the pencil opens the editor in place of the request: each variable's switch, name,
+  value and **Plain/Secret**, **Add variable**, **Save** (⌘S) and **Discard**; rename and delete (asked first)
+  above. A **secret**'s value never reaches the file (Bruno writes its name only) nor the panel: this
+  panel's Bruno engine keeps it, apart from VS Code's Bruno (they don't share secrets), and a secret left
+  empty keeps its value. As with requests, a file changed on disk since you opened it is not overwritten
+  unless you say so.
   **Scripts: Safe / Developer** is Bruno's own setting: Safe runs scripts in Bruno's sandbox, Developer
   in Node with its modules (some collections need it). **Runtime variables** set by scripts are listed
   after a send, values that look secret hidden until the eye shows them; they last until the engine quits.
@@ -183,9 +251,8 @@ variables. Herdr's mods can't show the extension's own web screens, so the panel
   folder, not in VS Code's: what you set in VS Code's Bruno isn't seen here, and the reverse.
 - **Tested with** extension 6.1.0; another version shows a note and runs anyway (VS Code updates its
   extensions by itself).
-- **Not yet:** saving, editing auth (OAuth 2's browser sign-in returns to VS Code itself, so it will need a
-  pasted link), collection and folder settings, new/rename/delete, environment editing, the runner,
-  imports, WebSocket and gRPC.
+- **Not yet:** moving requests between folders (drag and drop), collection and folder settings, global environments, getting OAuth 2 tokens from the panel (its browser sign-in returns to VS
+  Code itself, so it will need a pasted link), cookies, the runner, imports, WebSocket and gRPC.
 
 ## api-client
 

@@ -1,0 +1,15 @@
+meta {
+  name: Hang
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/hang
+  body: none
+  auth: inherit
+}
+
+script:pre-request {
+  await bru.sleep(6000);
+}

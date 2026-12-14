@@ -173,6 +173,16 @@
                           "home": "panel"
                         }
                       }
+                    },
+                    {
+                      "id": "browser",
+                      "type": "block",
+                      "content": {
+                        "mod": "dev-tools-browser",
+                        "props": {
+                          "home": "panel"
+                        }
+                      }
                     }
                   ],
                   "active": "files"

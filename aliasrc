@@ -18,6 +18,14 @@ find_man() { # searches through man page for specific string/text, usage: find_m
 # claude
 alias clauded='claude --dangerously-skip-permissions' # every permission check off
 
+# browserc open [URL]: this checkout's own Google Chrome (Herdr's Browser
+# button runs the same): its own profile, so logins stay and stay apart from
+# other checkouts; `browserc open 3000` opens http://localhost:3000 there.
+# Also: port (for agents), quit, clear (deletes its logins and history), ls.
+browserc() {
+    python3 -I "$BBOTIROFF_DEV_TOOL_PATH/browserc.py" "$@"
+}
+
 # brunoc [folder]: open the Bruno collection of this folder (default: here) in
 # a Bruno of its own, as `code .` opens a folder in VS Code: a second Bruno.app
 # whose workspace lists only that collection, so each checkout or worktree

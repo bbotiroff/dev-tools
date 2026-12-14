@@ -112,8 +112,11 @@ format_token_count() {
     #   100k–999k → whole k     (e.g. 200000 → "200k")
     #   1M–9.9M  → one decimal M (e.g. 1200000 → "1.2M")
     #   >= 10M  → whole M       (e.g. 12000000 → "12M")
+    #   < 1000  → as it is      (e.g. 704 → "704")
     local n="$1"
-    if [ "$n" -ge 1000000 ]; then
+    if [ "$n" -lt 1000 ]; then
+        printf "%d" "$n"
+    elif [ "$n" -ge 1000000 ]; then
         # Millions
         local whole=$(( n / 1000000 ))
         local frac=$(( (n % 1000000) / 100000 ))  # first decimal digit
@@ -165,35 +168,30 @@ get_token_label() {
 }
 
 # ---------------------------------------------------------------------------
-# RATE-LIMIT RESET TIME FORMATTER
-# Converts an epoch-seconds resets_at into the same format /usage prints:
-#   within 24h → "1am" / "12pm" (lowercase, no minutes)
-#   beyond 24h → "Apr 25 10pm"
-# BSD date (macOS) syntax: `date -r <epoch> "+<fmt>"`.
-# Silent when epoch is empty or parsing fails.
+# RESET TIME FORMATTER
+# Converts an epoch-seconds reset into a short time:
+#   within 24h → "1am" / "12:30pm"
+#   beyond 24h → "Dec 10 10am"
+# Rounded to the minute first, so a reset at 17:59:59 reads "6pm"; minutes
+# only when they aren't :00.  BSD date (macOS): `date -r <epoch> "+<fmt>"`,
+# which has no lowercase am/pm, so that is done here.  Silent when the epoch
+# is empty or parsing fails.
 # ---------------------------------------------------------------------------
 format_reset_time() {
-    local epoch="$1"
-    [ -z "$epoch" ] || [ "$epoch" = "null" ] && return
-
-    local now
+    local epoch="${1%.*}"
+    { [ -z "$epoch" ] || [ "$epoch" = "null" ]; } && return
+    case "$epoch" in *[!0-9]*) return ;; esac
+    epoch=$(( (epoch + 30) / 60 * 60 ))
+    local day hour min ap now
+    IFS='|' read -r day hour min ap <<< "$(date -r "$epoch" '+%b %-d|%-I|%M|%p' 2>/dev/null)"
+    [ -z "$hour" ] && return
+    case "$ap" in AM) ap=am ;; PM) ap=pm ;; esac
+    local out="$hour"
+    [ "$min" != "00" ] && out="${hour}:${min}"
+    out="${out}${ap}"
     now=$(date +%s)
-    local delta=$(( epoch - now ))
-
-    local out=""
-    if [ "$delta" -gt 86400 ]; then
-        # Beyond 24h — match /usage's "Apr 25 at 10pm" phrasing exactly
-        out=$(date -r "$epoch" "+%b %-d at %-I%p" 2>/dev/null)
-    else
-        # Within 24h — just the hour, e.g. "1am" / "12pm"
-        out=$(date -r "$epoch" "+%-I%p" 2>/dev/null)
-    fi
-
-    [ -z "$out" ] && return
-    # Lowercase only the trailing AM/PM — keep the month name capitalized.
-    # BSD date on macOS has no %P (lowercase am/pm) format specifier, so we
-    # post-process instead.
-    printf '%s' "$out" | sed 's/AM$/am/; s/PM$/pm/'
+    [ $(( epoch - now )) -gt 86400 ] && out="${day} ${out}"
+    printf '%s' "$out"
 }
 
 # ---------------------------------------------------------------------------
@@ -210,73 +208,207 @@ iso_to_epoch() {
 }
 
 # ---------------------------------------------------------------------------
-# RATE-LIMIT BAR SEGMENT
-# Renders one /usage burn window as  "label [████░░░░░░] NN% · resets 1am"
-# Same 10-cell block-bar and color thresholds as the context progress bar:
-#   < 50%  → green
-#   50-85% → yellow
-#   > 85%  → red
-# The "· resets <time>" tail is dim so the percentage stays the focal point,
-# and is omitted when no reset epoch is available.
-# Silent when used_pct is empty/null.  Rate-limit fields are populated by
-# Claude Code only after the first API response of a session, and only for
-# Claude.ai Pro/Max subscribers — expect no output on fresh sessions or on
-# direct-API usage without a plan.
+# SMALL FORMATTERS for the detail rows
+#   commas 1049 → 1,049      fmt_duration_ms 438330681 → 5d 1h
+#   clock_time <epoch> → 10:43am (BSD date; lowercase am/pm as above)
 # ---------------------------------------------------------------------------
-get_rate_limit_bar() {
-    local label="$1"
-    local used_pct="$2"
-    local reset_epoch="$3"
-    # Optional 4th arg: pad the label to this width (for vertical alignment
-    # across multiple rate-limit rows).  Defaults to the label's own length
-    # so single-row callers render without trailing spaces.
-    local label_width="${4:-${#label}}"
+commas() {
+    local n="$1"
+    while [[ $n =~ ^([0-9]+)([0-9]{3}) ]]; do n="${BASH_REMATCH[1]},${BASH_REMATCH[2]}${n#${BASH_REMATCH[0]}}"; done
+    printf '%s' "$n"
+}
 
-    if [ -z "$used_pct" ] || [ "$used_pct" = "null" ]; then
+fmt_duration_ms() {
+    local m=$(( ${1%.*} / 60000 ))
+    if [ "$m" -ge 1440 ]; then printf '%dd %dh' $(( m / 1440 )) $(( m % 1440 / 60 ))
+    elif [ "$m" -ge 60 ]; then printf '%dh %dm' $(( m / 60 )) $(( m % 60 ))
+    else printf '%dm' "$m"
+    fi
+}
+
+clock_time() {
+    [ -z "$1" ] && return
+    date -r "${1%.*}" "+%-I:%M%p" 2>/dev/null | sed 's/AM$/am/; s/PM$/pm/'
+}
+
+# ---------------------------------------------------------------------------
+# TOTAL COST TRACKER  (today / this week, across sessions)
+#
+# Claude Code reports cost per session only (.cost.total_cost_usd, its own
+# figure).  Every redraw adds how much THIS session's cost grew since its last
+# redraw to an hourly bucket, in a small file shared by all sessions:
+#   B <epoch>                    when counting began
+#   S <session_id> <cost> <epoch> each session's last seen cost
+#   H <YYYY-MM-DDTHH> <dollars>  spend per local hour
+#   M <YYYY-MM-DDTHH> <model> <dollars>  the same, per model (the session's
+#                                model at each redraw: a switch mid-turn is
+#                                counted to the newer model)
+# A session seen for the first time (or whose cost went down: a restart) only
+# sets its baseline, so spend from before tracking is never guessed at.
+# Buckets and sessions older than 14 days are dropped.  One awk pass; the same
+# mkdir lock pattern as the usage cache — a redraw that loses the lock shows
+# the totals without writing (its delta is counted on a later redraw).
+# Sets COST_TODAY, COST_WEEK and COST_BEGIN (epoch), and COST_MODEL_NAMES /
+# COST_MODEL_DOLLARS (this week, per model).  $3: the weekly window's start
+# (epoch), else the last 7 days.  $4: the session's model (display name).
+# ---------------------------------------------------------------------------
+cost_file="${CLAUDE_STATUSLINE_COST_FILE:-$HOME/.claude/cache/statusline-cost.tsv}"
+
+track_cost() {
+    local sid="$1" cost="$2" week_start="$3" model
+    model=$(printf '%s' "${4:-unknown}" | tr -cd '[:alnum:] ._()-' | cut -c1-32)
+    COST_TODAY=""; COST_WEEK=""; COST_BEGIN=""; COST_MODEL_NAMES=(); COST_MODEL_DOLLARS=()
+    [ -z "$sid" ] || [ -z "$cost" ] && return
+    local now hour today
+    read -r now hour today <<< "$(date "+%s %Y-%m-%dT%H %Y-%m-%d")"
+    [ -z "$week_start" ] && week_start=$(( now - 7 * 86400 ))
+    local week_hour keep_hour
+    week_hour=$(date -r "$week_start" "+%Y-%m-%dT%H" 2>/dev/null)
+    keep_hour=$(date -r $(( now - 14 * 86400 )) "+%Y-%m-%dT%H" 2>/dev/null)
+    mkdir -p "$(dirname "$cost_file")" 2>/dev/null || return
+
+    local lock="${cost_file}.lock" locked=0 lock_mtime
+    if [ -d "$lock" ]; then
+        lock_mtime=$(stat -f %m "$lock" 2>/dev/null || echo 0)
+        [ $(( now - lock_mtime )) -gt 30 ] && rmdir "$lock" 2>/dev/null   # abandoned
+    fi
+    mkdir "$lock" 2>/dev/null && locked=1
+
+    local src="$cost_file" tmp="${cost_file}.$$.tmp" out
+    [ -f "$src" ] || src=/dev/null
+    out=$(umask 077; awk -v sid="$sid" -v cost="$cost" -v now="$now" -v hour="$hour" -v today="$today" \
+            -v wk="$week_hour" -v keephour="$keep_hour" -v keep=$(( now - 14 * 86400 )) \
+            -v write="$locked" -v tmp="$tmp" -v model="$model" '
+        BEGIN { FS = OFS = "\t" }
+        $1 == "B" { begin = $2; next }
+        $1 == "S" { if ($2 == sid) { last = $3; seen = 1 } else if ($4 + 0 >= keep) s[$2] = $3 OFS $4; next }
+        $1 == "H" { if ($2 >= keephour) h[$2] += $3; next }
+        $1 == "M" { if ($2 >= keephour) m[$2 SUBSEP $3] += $4; next }
+        END {
+            if (begin == "") begin = now
+            if (seen && cost + 0 > last + 0) { h[hour] += cost - last; m[hour SUBSEP model] += cost - last }
+            for (k in h) { if (substr(k, 1, 10) == today) t += h[k]; if (k >= wk) w += h[k] }
+            for (k in m) { split(k, part, SUBSEP); if (part[1] >= wk) mw[part[2]] += m[k] }
+            if (write == "1") {
+                print "B", begin > tmp
+                for (k in s) print "S", k, s[k] > tmp
+                print "S", sid, cost, now > tmp
+                for (k in h) printf "H\t%s\t%.6f\n", k, h[k] > tmp
+                for (k in m) { split(k, part, SUBSEP); printf "M\t%s\t%s\t%.6f\n", part[1], part[2], m[k] > tmp }
+                close(tmp)
+            }
+            printf "%.2f %.2f %s\n", t, w, begin
+            for (k in mw) printf "%s\t%.2f\n", k, mw[k]
+        }' "$src" 2>/dev/null)
+    if [ "$locked" = "1" ]; then
+        [ -s "$tmp" ] && mv -f "$tmp" "$cost_file" 2>/dev/null
+        rm -f "$tmp" 2>/dev/null
+        rmdir "$lock" 2>/dev/null
+    fi
+    read -r COST_TODAY COST_WEEK COST_BEGIN <<< "$(printf '%s\n' "$out" | head -1)"
+    local m_line m_n m_d
+    while IFS=$'\t' read -r m_n m_d; do
+        [ -n "$m_n" ] && { COST_MODEL_NAMES+=("$m_n"); COST_MODEL_DOLLARS+=("$m_d"); }
+    done <<< "$(printf '%s\n' "$out" | tail -n +2)"
+}
+
+# A model family's colour (256-colour): Opus orchid, Sonnet blue, Haiku
+# green, Fable orange, anything else grey.
+model_color() {
+    case "$1" in
+        *[Oo]pus*)   printf '\033[38;5;177m' ;;
+        *[Ss]onnet*) printf '\033[38;5;75m' ;;
+        *[Hh]aiku*)  printf '\033[38;5;114m' ;;
+        *[Ff]able*)  printf '\033[38;5;214m' ;;
+        *)           printf '\033[38;5;245m' ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
+# ROWS UNDER THE FIRST ONE — two columns: limits on the left, money on the
+# right, joined by a dim │.  Cells are built with real ESC bytes and printed
+# with %s.
+#
+# A bar is 10 cells, no brackets: ▆ for used, a dim ▁ for free.  ▆ stops short
+# of the top of the line, so bars on neighbouring rows don't merge into one
+# slab.  Colour by how much is used:  < 50% green, 50–84% yellow, ≥ 85% red.
+# ---------------------------------------------------------------------------
+shopt -s extglob
+E=$'\033'
+C_RESET="${E}[0m"; C_DIM="${E}[2m"; C_LABEL="${E}[0;37m"; C_TRACK="${E}[38;5;240m"
+C_GREEN="${E}[0;32m"; C_YELLOW="${E}[0;33m"; C_RED="${E}[0;31m"; C_CYAN="${E}[0;36m"
+
+# "Context  ▆▆▆▁▁▁▁▁▁▁  30%  <detail>" — the label padded to $4 (labels are
+# ASCII, so printf's byte padding is right), the percentage right-aligned so
+# details start at one column.  Silent when there is no percentage.
+meter_cell() {
+    local label="$1" pct="$2" detail="$3" label_w="${4:-${#1}}"
+    { [ -z "$pct" ] || [ "$pct" = "null" ]; } && return
+    local used filled i=0 bar="" track="" color
+    used=$(printf "%.0f" "$pct")
+    filled=$(( (used * 10 + 50) / 100 ))
+    [ "$filled" -gt 10 ] && filled=10
+    [ "$filled" -lt 0 ] && filled=0
+    while [ "$i" -lt "$filled" ]; do bar="${bar}▆"; i=$(( i + 1 )); done
+    while [ "$i" -lt 10 ]; do track="${track}▁"; i=$(( i + 1 )); done
+    if [ "$used" -ge 85 ]; then color="$C_RED"
+    elif [ "$used" -ge 50 ]; then color="$C_YELLOW"
+    else color="$C_GREEN"; fi
+    printf '%s%-*s%s%s%s%s%s%s%5s%s' "$C_LABEL" "$label_w" "$label" "$C_RESET" \
+        "$color" "$bar" "$C_TRACK" "$track" "$color" "${used}%" "$C_RESET"
+    [ -n "$detail" ] && printf '  %s' "$detail"
+}
+
+# Width on screen, in characters: colour codes stripped, multi-byte glyphs
+# (▆ │ · −) counted once.  bash 3.2 counts characters only under a UTF-8
+# locale, set for this function alone.
+vis_width() {
+    local LC_ALL=en_US.UTF-8
+    local s="${1//${E}\[*([0-9;])m/}"
+    printf '%s' "${#s}"
+}
+
+# Prints LEFT and RIGHT side by side: each left cell padded to the widest,
+# then "  │ ", then the right cell.  Rows past the right column's end print the
+# left cell alone; rows past the left column's end print blanks, then the
+# right cell.  No right cells, no divider.  When the terminal is known to be
+# narrower than both columns ($COLUMNS > 0), the left rows print, then the
+# right rows.
+print_columns() {
+    local n_left=${#LEFT[@]} n_right=${#RIGHT[@]} left_w=0 right_w=0 w i rows
+    local -a widths; widths=()
+    i=0
+    while [ "$i" -lt "$n_left" ]; do
+        w=$(vis_width "${LEFT[$i]}"); widths+=("$w")
+        [ "$w" -gt "$left_w" ] && left_w=$w
+        i=$(( i + 1 ))
+    done
+    i=0
+    while [ "$i" -lt "$n_right" ]; do
+        w=$(vis_width "${RIGHT[$i]}"); [ "$w" -gt "$right_w" ] && right_w=$w
+        i=$(( i + 1 ))
+    done
+
+    local cols="${COLUMNS:-0}"
+    case "$cols" in ''|*[!0-9]*) cols=0 ;; esac
+    if [ "$n_right" -eq 0 ] || [ "$n_left" -eq 0 ] || \
+       { [ "$cols" -gt 0 ] && [ "$cols" -lt $(( left_w + 4 + right_w )) ]; }; then
+        for i in "${LEFT[@]}" "${RIGHT[@]}"; do printf '%s\n' "$i"; done
         return
     fi
 
-    local used_int
-    used_int=$(printf "%.0f" "$used_pct")
-
-    # Build a 10-cell block-bar (filled = used, empty = free), identical to
-    # the context bar's visual so the statusline speaks one language.
-    local total_cells=10
-    local filled=$(( used_int * total_cells / 100 ))
-    [ "$filled" -gt "$total_cells" ] && filled=$total_cells
-
-    local bar=""
-    local i=0
-    while [ "$i" -lt "$filled" ]; do
-        bar="${bar}█"
+    rows=$n_left; [ "$n_right" -gt "$rows" ] && rows=$n_right
+    i=0
+    while [ "$i" -lt "$rows" ]; do
+        if [ "$i" -ge "$n_right" ]; then
+            printf '%s\n' "${LEFT[$i]}"
+        elif [ "$i" -lt "$n_left" ]; then
+            printf '%s%*s  %s│%s %s\n' "${LEFT[$i]}" $(( left_w - ${widths[$i]} )) '' "$C_DIM" "$C_RESET" "${RIGHT[$i]}"
+        else
+            printf '%*s  %s│%s %s\n' "$left_w" '' "$C_DIM" "$C_RESET" "${RIGHT[$i]}"
+        fi
         i=$(( i + 1 ))
     done
-    while [ "$i" -lt "$total_cells" ]; do
-        bar="${bar}░"
-        i=$(( i + 1 ))
-    done
-
-    local color
-    if [ "$used_int" -ge 85 ]; then
-        color="\033[0;31m"   # red
-    elif [ "$used_int" -ge 50 ]; then
-        color="\033[0;33m"   # yellow
-    else
-        color="\033[0;32m"   # green
-    fi
-
-    # Dim-gray reset suffix (matches divider color) — skipped when unavailable
-    local reset_suffix=""
-    local reset_text
-    reset_text=$(format_reset_time "$reset_epoch")
-    if [ -n "$reset_text" ]; then
-        reset_suffix=$(printf " \033[2mresets %s\033[0m" "$reset_text")
-    fi
-
-    # %-*s pads the label to label_width (left-aligned) — bars align across
-    # rows.  %3d right-aligns the percentage so "resets ..." starts at the
-    # same column regardless of 1- or 2-digit values.
-    printf "%s%-*s [%s] %3d%%\033[0m%s" "$color" "$label_width" "$label" "$bar" "$used_int" "$reset_suffix"
 }
 
 # ---------------------------------------------------------------------------
@@ -601,6 +733,18 @@ rl_5h_reset=$(printf '%s' "$input" | jq -r '.rate_limits.five_hour.resets_at    
 rl_7d_pct=$(printf '%s'   "$input" | jq -r '.rate_limits.seven_day.used_percentage // empty')
 rl_7d_reset=$(printf '%s' "$input" | jq -r '.rate_limits.seven_day.resets_at       // empty')
 
+# Session details for the rows below, one jq call.  Joined with \x1f, not a
+# tab: read collapses runs of IFS whitespace, which would shift empty fields.
+IFS=$'\x1f' read -r ctx_in_tokens last_out_tokens last_cache_read last_cache_write \
+    pc_warm pc_expires pc_requests pc_misses pc_recache \
+    cost_usd cost_wall_ms cost_api_ms lines_added lines_removed session_id <<< "$(printf '%s' "$input" | jq -r '[
+        .context_window.total_input_tokens, .context_window.total_output_tokens,
+        .context_window.current_usage.cache_read_input_tokens, .context_window.current_usage.cache_creation_input_tokens,
+        .prompt_cache.warm, .prompt_cache.expires_at, .prompt_cache.requests, .prompt_cache.misses, .prompt_cache.recache_tokens_if_cold,
+        .cost.total_cost_usd, .cost.total_duration_ms, .cost.total_api_duration_ms, .cost.total_lines_added, .cost.total_lines_removed,
+        .session_id
+    ] | map(if . == null then "" else tostring end) | join("\u001f")' 2>/dev/null)"
+
 # Fallback to pwd if current_dir not provided
 [ -z "$current_dir" ] && current_dir=$(pwd)
 
@@ -636,13 +780,8 @@ fi
 effort_segment=$(get_effort_segment "$input")
 [ -n "$effort_segment" ] && segments+=("$effort_segment")
 
-# 4. Context progress bar  (green < 50% | yellow 50-85% | red > 85%)
-progress_bar=$(get_progress_bar "$used_pct")
-[ -n "$progress_bar" ] && segments+=("$progress_bar")
-
-# 5. Token count label  (dim cyan; derived from authoritative used_percentage)
-token_label=$(get_token_label "$ctx_size" "$used_pct")
-[ -n "$token_label" ] && segments+=("$token_label")
+# 4–5. The context bar and its token count have their own row below
+#      ("Current session (context)"), above the weekly limits.
 
 # 6. Language / framework segment  (JS/TS, Go, or C#/.NET — silent fallthrough)
 lang_segment=$(get_lang_segment "$current_dir")
@@ -682,14 +821,10 @@ fi
 printf "\n"
 
 # ---------------------------------------------------------------------------
-# CONTINUATION LINES — /usage burn window bars
-# Claude Code renders each newline in statusline stdout as its own row.  Each
-# bar gets its own line to mirror the /usage slash-command layout — one
-# window per row, easier to scan than the divider-joined single-row form.
-# Any line whose data is unavailable is simply not emitted.
+# CONTINUATION LINES — limits and money, in two columns (see print_columns)
+# Claude Code renders each newline in statusline stdout as its own row.  Any
+# cell whose data is unavailable is simply left out.
 # ---------------------------------------------------------------------------
-rl_label_5h="Current session (5 hour window)"
-rl_label_7d="Current week (all models)"
 
 # Per-model rows come from the cached /api/oauth/usage response, not stdin.
 # Forks a background refresh when the cache is stale; never blocks this redraw.
@@ -702,57 +837,236 @@ refresh_usage_cache
 #   * The display_name != null guard is REQUIRED: without it a missing name
 #     collapses the array via `// 0` and shifts every column left.
 #   * percent is null until a window is first touched; render that as 0% (// 0).
-usage_scoped=$(jq -r '.limits[]?
-    | select(.kind == "weekly_scoped")
-    | select(.scope.model.display_name != null)
-    | [.scope.model.display_name, (.percent // 0), (.resets_at // "")]
+#   * The 4th column is the model's share of the weekly limit, in percent, from
+#     weekly_scoped_shares (matched by the limit's index in limits[]); 0 = none.
+#   * The 5th is how much of the WHOLE week (all models) the model has used
+#     (used_percent_of_weekly), Anthropic's own figure; empty when not given.
+usage_scoped=$(jq -r '(.weekly_scoped_shares // []) as $shares
+    | (.limits // []) | to_entries[]
+    | select(.value.kind == "weekly_scoped")
+    | select(.value.scope.model.display_name != null)
+    | .key as $i
+    | [.value.scope.model.display_name, (.value.percent // 0), (.value.resets_at // ""),
+       (([$shares[] | select(.limit_index == $i) | .allowance_percent_of_weekly][0]) // 0),
+       (([$shares[] | select(.limit_index == $i) | .used_percent_of_weekly][0]) // "")]
     | @tsv' "$usage_cache" 2>/dev/null)
 
-# Pad all labels to the longest so the [bar] columns align vertically —
-# including however many per-model rows the server reported this redraw.
-# Parallel indexed arrays, not an associative array — /bin/bash on macOS is 3.2.
-scoped_labels=(); scoped_pcts=(); scoped_resets=()
-rl_label_width=${#rl_label_5h}
-[ "${#rl_label_7d}" -gt "$rl_label_width" ] && rl_label_width=${#rl_label_7d}
-
+# Each per-model window: its name, use, reset, share of the week and how much
+# of the week it has used.  Parallel indexed arrays, not an associative array —
+# /bin/bash on macOS is 3.2.
+scoped_names=(); scoped_pcts=(); scoped_resets=(); scoped_shares=(); scoped_used_week=()
 if [ -n "$usage_scoped" ]; then
     now_epoch=$(date +%s)
     # Here-string, NOT a pipe: under bash 3.2 `... | while read` runs the loop
-    # in a subshell and every array append / width update below is discarded.
-    while IFS=$'\t' read -r m_name m_pct m_reset; do
+    # in a subshell and every array append below is discarded.
+    while IFS=$'\t' read -r m_name m_pct m_reset m_share m_used_week; do
         [ -z "$m_name" ] && continue
-        # display_name is server-controlled and ends up inside printf "%b",
-        # which interprets backslash escapes — strip anything that could carry
-        # an escape sequence, and bound the length.
+        # display_name is server-controlled and ends up in the terminal — strip
+        # anything that could carry an escape sequence, and bound the length.
         m_name=$(printf '%s' "$m_name" | tr -cd '[:alnum:] ._()-' | cut -c1-24)
         [ -z "$m_name" ] && continue
 
         m_epoch=$(iso_to_epoch "$m_reset")
         # Drop windows that already rolled over — a stale cache would otherwise
-        # print a reset time in the past.
+        # show a window that has reset.
         [ -n "$m_epoch" ] && [ "$m_epoch" -le "$now_epoch" ] 2>/dev/null && continue
 
-        m_label="Current week ($m_name)"
-        [ "${#m_label}" -gt "$rl_label_width" ] && rl_label_width=${#m_label}
-        scoped_labels+=("$m_label")
+        scoped_names+=("$m_name")
         scoped_pcts+=("$m_pct")
         scoped_resets+=("$m_epoch")
+        scoped_shares+=("${m_share%.*}")
+        scoped_used_week+=("$m_used_week")
     done <<< "$usage_scoped"
 fi
 
-rl_5h_bar=$(get_rate_limit_bar "$rl_label_5h" "$rl_5h_pct" "$rl_5h_reset" "$rl_label_width")
-rl_7d_bar=$(get_rate_limit_bar "$rl_label_7d" "$rl_7d_pct" "$rl_7d_reset" "$rl_label_width")
+# ---- Context: this session's context window, in tokens ----
+# Exact count when Claude Code gives total_input_tokens, else derived from the
+# percentage.
+ctx_used=""
+if [ -n "$ctx_size" ] && [ "$ctx_size" -gt 0 ] 2>/dev/null; then
+    ctx_used="$ctx_in_tokens"
+    if [ -z "$ctx_used" ] && [ -n "$used_pct" ]; then
+        ctx_used=$(( ctx_size * $(printf "%.0f" "$used_pct") / 100 ))
+    fi
+fi
 
-[ -n "$rl_5h_bar" ] && printf "%b\n" "$rl_5h_bar"
-[ -n "$rl_7d_bar" ] && printf "%b\n" "$rl_7d_bar"
+# The week's use from the cached usage response too: Claude Code's figure and
+# the cache's can lag each other, and the bar and its per-model split must
+# agree.  Within the same window (reset times within an hour), the larger one
+# is the newer — use only rises until the window resets.  No stdin figure at
+# all: the cache's, with its reset.
+IFS=$'\x1f' read -r c7_pct c7_reset <<< "$(jq -r '[(.seven_day.utilization // ""), (.seven_day.resets_at // "")]
+    | map(tostring) | join("\u001f")' "$usage_cache" 2>/dev/null)"
+c7_epoch=$(iso_to_epoch "$c7_reset")
+if [ -n "$c7_pct" ] && [ -n "$c7_epoch" ]; then
+    if [ -z "$rl_7d_pct" ]; then
+        rl_7d_pct="$c7_pct"; rl_7d_reset="$c7_epoch"
+    elif [ -n "$rl_7d_reset" ]; then
+        gap=$(( ${rl_7d_reset%.*} - c7_epoch )); gap=${gap#-}
+        [ "$gap" -lt 3600 ] && awk -v a="$c7_pct" -v b="$rl_7d_pct" 'BEGIN { exit !(a > b) }' && rl_7d_pct="$c7_pct"
+    fi
+fi
 
+# This week's spend, in total and per model (see track_cost); feeds Today and
+# This week, and splits the week between models.  The week follows the weekly
+# limit's window (it began at resets_at − 7 days).
+week_start=""
+[ -n "$rl_7d_reset" ] && week_start=$(( ${rl_7d_reset%.*} - 7 * 86400 ))
+[ -n "$cost_usd" ] && [ -n "$session_id" ] && track_cost "$session_id" "$cost_usd" "$week_start" "$model_name"
+
+# The week's share per model, by share of the week:
+#   * a model with its own weekly window (Fable): Anthropic's exact share of
+#     the week (used_percent_of_weekly);
+#   * every other model with spend tracked this week: an ESTIMATE (marked ~),
+#     the rest of the weekly percentage split by each one's tracked spend.
+breakdown_rows=""
+if [ -n "$rl_7d_pct" ]; then
+    bd_in=""
+    i=0
+    while [ "$i" -lt "${#scoped_names[@]}" ]; do
+        bd_in="${bd_in}E"$'\t'"${scoped_names[$i]}"$'\t'"${scoped_used_week[$i]}"$'\t'"${scoped_pcts[$i]}"$'\t'"${scoped_shares[$i]}"$'\t'"${scoped_resets[$i]}"$'\n'
+        i=$(( i + 1 ))
+    done
+    i=0
+    while [ "$i" -lt "${#COST_MODEL_NAMES[@]}" ]; do
+        bd_in="${bd_in}T"$'\t'"${COST_MODEL_NAMES[$i]}"$'\t'"${COST_MODEL_DOLLARS[$i]}"$'\n'
+        i=$(( i + 1 ))
+    done
+    # Out: sort key, kind, name, percent text, dollars, own %, share, reset epoch.
+    breakdown_rows=$(printf '%s' "$bd_in" | awk -F'\t' -v OFS='\t' -v W="${rl_7d_pct:-0}" '
+        function pct(p, mark) { if (p == "") return "-"; if (p > 0 && p < 1) return mark "<1%"; return mark sprintf("%d%%", p + 0.5) }
+        $1 == "E" { n++; en[n] = $2; eu[n] = $3; eo[n] = $4; es[n] = $5; er[n] = $6; next }
+        $1 == "T" { t++; tn[t] = $2; td[t] = $3; next }
+        END {
+            for (i = 1; i <= n; i++) if (eu[i] != "") exact += eu[i]
+            for (j = 1; j <= t; j++) {
+                owner[j] = 0
+                for (i = 1; i <= n; i++) if (index(tn[j], en[i]) == 1) owner[j] = i
+                if (owner[j]) ed[owner[j]] += td[j]; else rest += td[j]
+            }
+            left = W - exact; if (left < 0) left = 0
+            for (i = 1; i <= n; i++) print (eu[i] == "" ? -1 : eu[i]), "E", en[i], pct(eu[i], ""), ed[i] + 0, eo[i], es[i], er[i]
+            for (j = 1; j <= t; j++) if (!owner[j] && td[j] > 0) {
+                e = (rest > 0 ? left * td[j] / rest : 0)
+                print e, "T", tn[j], pct(e, "~"), td[j], "", "", ""
+            }
+            # Use left over with no tracked spend to split it by (spent before
+            # tracking began): one grey entry, so the split adds up to the week.
+            if (rest <= 0 && left >= 0.5) print left, "O", "Other models", pct(left, "~"), 0, "", "", ""
+        }' | sort -t$'\t' -k1,1 -gr)
+fi
+
+# ===========================================================================
+# LEFT COLUMN — limits:  Context · 5 hours · Week · the model split · each
+# model's own weekly window (Fable).  Labels share one width.
+# ===========================================================================
+LEFT=()
+lbl_w=7
+for l in "Context" "Week" "${scoped_names[@]}"; do [ "${#l}" -gt "$lbl_w" ] && lbl_w=${#l}; done
+lbl_w=$(( lbl_w + 2 ))
+
+if [ -n "$ctx_used" ]; then
+    cell=$(meter_cell "Context" "$used_pct" "${C_CYAN}$(format_token_count "$ctx_used") / $(format_token_count "$ctx_size")${C_RESET}" "$lbl_w")
+else
+    cell=$(meter_cell "Context" "$used_pct" "" "$lbl_w")
+fi
+[ -n "$cell" ] && LEFT+=("$cell")
+
+reset_text=$(format_reset_time "$rl_5h_reset")
+cell=$(meter_cell "5 hours" "$rl_5h_pct" "${reset_text:+${C_DIM}${reset_text}${C_RESET}}" "$lbl_w")
+[ -n "$cell" ] && LEFT+=("$cell")
+
+reset_text=$(format_reset_time "$rl_7d_reset")
+cell=$(meter_cell "Week" "$rl_7d_pct" "${reset_text:+${C_DIM}${reset_text}${C_RESET}}" "$lbl_w")
+[ -n "$cell" ] && LEFT+=("$cell")
+
+# The model split, one line: "8% Fable · ~1% Opus 5.5", each in its colour.
+if [ -n "$breakdown_rows" ]; then
+    split=""
+    while IFS=$'\t' read -r _k _kind bd_name bd_pct _rest; do
+        [ -z "$bd_name" ] && continue
+        [ "$bd_pct" = "-" ] && bd_pct="" || bd_pct="$bd_pct "
+        [ -n "$split" ] && split="${split}${C_DIM} · ${C_RESET}"
+        split="${split}$(model_color "$bd_name")${bd_pct}${bd_name}${C_RESET}"
+    done <<< "$breakdown_rows"
+    [ -n "$split" ] && LEFT+=("  ${split}")
+fi
+
+# Each model's own weekly window keeps its dedicated bar: its use of its own
+# limit, and the share of the week it may take.
 i=0
-while [ "$i" -lt "${#scoped_labels[@]}" ]; do
-    sc_bar=$(get_rate_limit_bar "${scoped_labels[$i]}" "${scoped_pcts[$i]}" \
-                                "${scoped_resets[$i]}" "$rl_label_width")
-    [ -n "$sc_bar" ] && printf "%b\n" "$sc_bar"
+while [ "$i" -lt "${#scoped_names[@]}" ]; do
+    sc_detail=""
+    if [ -n "${scoped_shares[$i]}" ] && [ "${scoped_shares[$i]}" -gt 0 ] 2>/dev/null; then
+        sc_detail="${C_DIM}of ${scoped_shares[$i]}% week${C_RESET}"
+    fi
+    cell=$(meter_cell "${scoped_names[$i]}" "${scoped_pcts[$i]}" "$sc_detail" "$lbl_w")
+    [ -n "$cell" ] && LEFT+=("$cell")
     i=$(( i + 1 ))
 done
+
+# ===========================================================================
+# RIGHT COLUMN — money:  Session · Today · This week · Cache.
+# The money rows' details start at one column.
+# ===========================================================================
+RIGHT=()
+r_lbl_w=11
+money_w=0
+for m in "$cost_usd" "$COST_TODAY" "$COST_WEEK"; do
+    [ -z "$m" ] && continue
+    m=$(printf '$%.2f' "$m"); [ "${#m}" -gt "$money_w" ] && money_w=${#m}
+done
+money_w=$(( money_w + 3 ))
+
+# A right-column row: label, then a money figure padded to the money width
+# when a detail follows it.
+money_row() {
+    local label="$1" dollars="$2" detail="$3" text
+    text=$(printf '$%.2f' "$dollars")
+    if [ -n "$detail" ]; then
+        printf '%s%-*s%s%s%-*s%s%s' "$C_LABEL" "$r_lbl_w" "$label" "$C_RESET" "$C_YELLOW" "$money_w" "$text" "$C_RESET" "$detail"
+    else
+        printf '%s%-*s%s%s%s%s' "$C_LABEL" "$r_lbl_w" "$label" "$C_RESET" "$C_YELLOW" "$text" "$C_RESET"
+    fi
+}
+
+# Session: this session's cost at API prices, how long it has been open, lines.
+if [ -n "$cost_usd" ]; then
+    s_detail=""
+    [ -n "$cost_wall_ms" ] && s_detail="${C_DIM}open $(fmt_duration_ms "$cost_wall_ms")${C_RESET}"
+    if [ -n "$lines_added" ] || [ -n "$lines_removed" ]; then
+        [ -n "$s_detail" ] && s_detail="${s_detail}${C_DIM} · ${C_RESET}"
+        s_detail="${s_detail}${C_GREEN}+$(commas "${lines_added:-0}")${C_RESET}${C_DIM} / ${C_RESET}${C_RED}−$(commas "${lines_removed:-0}")${C_RESET}"
+    fi
+    RIGHT+=("$(money_row "Session" "$cost_usd" "$s_detail")")
+fi
+
+# Today / This week: every session's spend (see track_cost).  The week follows
+# the weekly limit's window; while counting began within it, since when.
+if [ -n "$cost_usd" ] && [ -n "$session_id" ] && [ -n "$COST_TODAY" ]; then
+    RIGHT+=("$(money_row "Today" "$COST_TODAY" "")")
+    w_detail=""
+    if [ -n "$COST_BEGIN" ] && [ "$COST_BEGIN" -gt "${week_start:-$(( $(date +%s) - 7 * 86400 ))}" ] 2>/dev/null; then
+        w_detail="${C_DIM}since $(date -r "$COST_BEGIN" "+%b %-d %-I:%M%p" 2>/dev/null | sed 's/AM$/am/; s/PM$/pm/')${C_RESET}"
+    fi
+    RIGHT+=("$(money_row "This week" "$COST_WEEK" "$w_detail")")
+fi
+
+# Cache: hit rate over the session's requests, and when it goes cold — after
+# that, the next send writes the whole context again.
+if [ -n "$pc_requests" ] && [ "$pc_requests" -gt 0 ] 2>/dev/null; then
+    pc_ratio=$(( (pc_requests - ${pc_misses:-0}) * 100 / pc_requests ))
+    if [ "$pc_ratio" -ge 90 ]; then pc_color="$C_GREEN"; elif [ "$pc_ratio" -ge 70 ]; then pc_color="$C_YELLOW"; else pc_color="$C_RED"; fi
+    pc_text="${pc_color}${pc_ratio}% hit${C_RESET}"
+    if [ "$pc_warm" = "true" ] && [ -n "$pc_expires" ]; then
+        pc_text="${pc_text}${C_DIM} · warm until $(clock_time "$pc_expires")${C_RESET}"
+    elif [ "$pc_warm" = "false" ]; then
+        pc_text="${pc_text}${C_YELLOW} · cold · next send re-reads $(format_token_count "${pc_recache:-${ctx_in_tokens:-0}}")${C_RESET}"
+    fi
+    RIGHT+=("$(printf '%s%-*s%s' "$C_LABEL" "$r_lbl_w" "Cache" "$C_RESET")${pc_text}")
+fi
+
+print_columns
 
 # Always exit clean — prior [ -n ... ] tests leak their non-zero exit when the
 # conditional is false, and this script runs on every redraw.

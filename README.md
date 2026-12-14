@@ -166,15 +166,31 @@ Custom statusline (`~/.claude/statusline-command.sh`). The main row shows, left-
 - Git branch + dirty flag `*` + ahead/behind arrows `↑N`/`↓N`
 - Model name in magenta, e.g. `[Opus 4.8]`
 - Reasoning-effort badge when set, e.g. `[xhigh]`
-- Context progress bar `[████░░░░░░] NN%` — green < 50%, yellow 50–84%, **red ≥ 85% used**
-- Token count `340k/1.0M` (used/total, derived from the exact `used_percentage`)
 - Language badge — Node `vXX/pkgmgr` (JS/TS), `go X.Y[/framework]` (Go), or `dotnet X.Y[/framework]` (.NET)
 - AWS profile (when `$AWS_PROFILE` or `$AWS_VAULT` is set)
 - Output style name (when non-default)
 
-Below the main row, one `/usage`-style rate-limit bar per line (same 10-cell bar, green/yellow/red at the same thresholds):
-- **Current session (5 hour window)** and **Current week (all models)** — read straight from Claude Code's stdin (`rate_limits.*`); appear only for Pro/Max subscribers after the first API response.
-- **Per-model weekly windows** (e.g. **Current week (Fable)**) — these are *not* in the stdin payload, so they are fetched out-of-band from `GET /api/oauth/usage` (OAuth token from the macOS keychain) and cached at `~/.claude/cache/statusline-usage.json`. The render path never makes a network call: it reads the cache instantly and forks a detached refresh when the cache is older than 60s. Consequences: a per-model row is **absent on a cold start** and appears within one `refreshInterval`, and its number can lag reality by up to ~a minute. Rows the server reports drive the list, so Opus/Sonnet windows would appear automatically if added. Set `CLAUDE_STATUSLINE_NO_FETCH=1` to disable the fetch entirely.
+Below the main row, two columns joined by a dim `│`: limits on the left, money on the right.
+
+```
+Context  ▆▆▆▁▁▁▁▁▁▁  30%  296k / 1.0M  │ Session    $11.78   open 1h 7m · +382 / −2
+Week     ▆▁▁▁▁▁▁▁▁▁   9%  Dec 10 10am  │ Today      $91.80
+  8% Fable · ~1% Opus 5.5              │ This week  $91.80   since Dec 3 11:19am
+Fable    ▆▆▁▁▁▁▁▁▁▁  16%  of 50% week  │ Cache      100% hit · warm until 11:20pm
+```
+
+Bars are 10 cells, `▆` used and a dim `▁` free: green < 50%, yellow 50–84%, **red ≥ 85% used**. `▆` stops short of the top of the line, so bars on neighbouring rows don't merge. When the terminal is narrower than both columns (`$COLUMNS`), the right column prints under the left one. A cell whose data is missing is left out.
+
+**Left column — limits**
+- **Context** — this session's context window, in tokens (exact `total_input_tokens` when given, else derived from `used_percentage`).
+- **5 hours** and **Week** — read straight from Claude Code's stdin (`rate_limits.*`), with the reset time; appear only for Pro/Max subscribers after the first API response, and only for windows the plan has (some plans have no 5-hour window). Weekly limits come as percentages only: there are no token totals behind them. The week's figure is the newer of Claude Code's and the cached response's (they can lag each other).
+- **The week by model** — one line under Week, by share of the week, each percentage and name in the model's colour (Opus orchid, Sonnet blue, Haiku green, Fable orange, others grey). A model with its own weekly window (Fable) shows Anthropic's exact share of the week (`used_percent_of_weekly`). Every other model is an **estimate** (`~21% Opus 5.5`): the rest of the weekly percentage split by each model's spend this week, tracked for Today / This week (so it starts counting when tracking does). Use with no tracked spend to split it by shows as a grey `~N% Other models`.
+- **Per-model weekly windows** (e.g. **Fable**) — its own bar, with the share of the week it may use (`of 50% week`, from `weekly_scoped_shares`). These are *not* in the stdin payload, so they are fetched out-of-band from `GET /api/oauth/usage` (OAuth token from the macOS keychain) and cached at `~/.claude/cache/statusline-usage.json`. The render path never makes a network call: it reads the cache instantly and forks a detached refresh when the cache is older than 60s. Consequences: a per-model row is **absent on a cold start** and appears within one `refreshInterval`, and its number can lag reality by up to ~a minute. Rows the server reports drive the list, so Opus/Sonnet windows would appear automatically if added. Set `CLAUDE_STATUSLINE_NO_FETCH=1` to disable the fetch entirely.
+
+**Right column — money**
+- **Session** — this session's cost at API prices (not a plan's bill), how long it has been open, and lines added and removed, from stdin's `cost`.
+- **Today** and **This week** — every session's spend (the week follows the weekly limit's reset), from Claude Code's own per-session cost: each redraw adds how much its session's cost grew since its last redraw to an hourly bucket in `~/.claude/cache/statusline-cost.tsv` (0600, two weeks kept, shared by all sessions under a lock). A session first seen only sets its starting point, so spend from before tracking isn't counted; until tracking is a week old the row says `since …`. Sessions without a status line (`claude -p`) aren't counted.
+- **Cache** — the prompt cache's hit rate over the session's requests and when the 1-hour cache goes cold; once cold it says so in yellow, with how much the next send writes again, from stdin's `prompt_cache`.
 
 Context/token data reads Claude Code's native `context_window` JSON fields — no estimation. `settings.json.template` also sets `refreshInterval: 10` (seconds) so the bars tick while idle, not only on redraw events. The `update.sh` script keeps the script in sync and merges only the `statusLine` block into your `~/.claude/settings.json`, preserving any other personal keys (plugins, voice, etc.).
 

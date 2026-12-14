@@ -1,0 +1,50 @@
+meta {
+  name: Echo
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/echo?q={{collVar}}
+  body: json
+  auth: inherit
+}
+
+params:query {
+  q: {{collVar}}
+}
+
+headers {
+  x-request: {{fromScript}}
+}
+
+body:json {
+  {"hello": "{{collVar}}"}
+}
+
+vars:post-response {
+  echoedMethod: res.body.method
+}
+
+assert {
+  res.status: eq 200
+}
+
+script:pre-request {
+  bru.setVar("fromScript", "pre-" + bru.getEnvVar("envVar"));
+  console.log("pre-request ran");
+}
+
+script:post-response {
+  console.log("status", res.getStatus());
+}
+
+tests {
+  test("echoes the script header", function () {
+    expect(res.getBody().headers["x-request"]).to.equal("pre-env-value");
+  });
+}
+
+settings {
+  encodeUrl: true
+}

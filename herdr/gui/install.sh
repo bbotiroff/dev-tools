@@ -111,6 +111,38 @@ if [[ -d "$MODS/api-client" ]]; then
   fi
 fi
 
+# The tab bar's Browser button runs browserc.py of this checkout. The browser-inside-Herdr
+# opt-in ("browser": "panel") stays as it was.
+if [[ -d "$MODS/dev-tools-tabs" ]]; then
+  /usr/bin/python3 -I - "$DEV_TOOLS/browserc.py" "$MODS/dev-tools-tabs/config.json" > "$MODS/dev-tools-tabs/config.json.tmp" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[2], encoding="utf-8") as handle:
+        old = json.load(handle)
+except (OSError, ValueError):
+    old = {}
+config = {"browserc": sys.argv[1]}
+if isinstance(old, dict) and old.get("browser") == "panel":
+    config["browser"] = "panel"
+print(json.dumps(config, indent=2))
+PY
+  if ! cmp -s "$MODS/dev-tools-tabs/config.json.tmp" "$MODS/dev-tools-tabs/config.json" 2>/dev/null; then
+    mv "$MODS/dev-tools-tabs/config.json.tmp" "$MODS/dev-tools-tabs/config.json"
+  else
+    rm -f "$MODS/dev-tools-tabs/config.json.tmp"
+  fi
+fi
+
+# The browser panel (preview) runs browserc.py of this checkout too.
+if [[ -d "$MODS/dev-tools-browser" ]]; then
+  printf '{\n  "browserc": "%s"\n}\n' "$DEV_TOOLS/browserc.py" > "$MODS/dev-tools-browser/config.json.tmp"
+  if ! cmp -s "$MODS/dev-tools-browser/config.json.tmp" "$MODS/dev-tools-browser/config.json" 2>/dev/null; then
+    mv "$MODS/dev-tools-browser/config.json.tmp" "$MODS/dev-tools-browser/config.json"
+  else
+    rm -f "$MODS/dev-tools-browser/config.json.tmp"
+  fi
+fi
+
 if command -v herdr-app >/dev/null 2>&1; then
   for src in "$HERE/mods"/*/; do
     name="$(basename "$src")"

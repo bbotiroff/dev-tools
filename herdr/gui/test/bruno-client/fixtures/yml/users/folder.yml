@@ -1,0 +1,8 @@
+info:
+  name: users
+  seq: 1
+
+request:
+  headers:
+    - name: x-folder
+      value: from-folder
